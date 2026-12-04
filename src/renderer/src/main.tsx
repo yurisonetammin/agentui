@@ -4,6 +4,7 @@ import { App } from './App'
 import './styles.css'
 import './workbench.css'
 import './settings.css'
+import './themes.css'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

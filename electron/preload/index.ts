@@ -37,6 +37,10 @@ const api: AgentUiApi = {
   setActiveHarness: (harness: HarnessId) => ipcRenderer.invoke('harnesses:setActive', harness),
   setHarnessDefaults: (harness, defaults) => ipcRenderer.invoke('settings:setHarnessDefaults', harness, defaults),
   setAppearance: (patch) => ipcRenderer.invoke('settings:setAppearance', patch),
+  getCustomWallpaper: () => ipcRenderer.invoke('appearance:getWallpaper'),
+  pickCustomWallpaper: () => ipcRenderer.invoke('appearance:pickWallpaper'),
+  setCustomWallpaperData: (input) => ipcRenderer.invoke('appearance:setWallpaperData', input),
+  clearCustomWallpaper: () => ipcRenderer.invoke('appearance:clearWallpaper'),
   setConversationSettings: (patch) => ipcRenderer.invoke('settings:setConversation', patch),
   setDefaultProjectTrust: (preset) => ipcRenderer.invoke('settings:setDefaultProjectTrust', preset),
   getModelCatalog: (harness: HarnessId, refresh?: boolean) => ipcRenderer.invoke('models:catalog', harness, refresh),
@@ -53,7 +57,7 @@ const api: AgentUiApi = {
   createThread: (input: CreateThreadInput) => ipcRenderer.invoke('threads:create', input),
   deleteThread: (threadId: string) => ipcRenderer.invoke('threads:delete', threadId),
   setActiveThread: (threadId: string | null) => ipcRenderer.invoke('threads:setActive', threadId),
-  updateThreadMeta: (threadId: string, patch: Partial<Pick<ThreadEntry, 'title' | 'harness' | 'modelProvider' | 'modelId' | 'thinkingLevel'>>) =>
+  updateThreadMeta: (threadId: string, patch: Partial<Pick<ThreadEntry, 'title' | 'harness' | 'modelProvider' | 'modelId' | 'thinkingLevel' | 'tags' | 'pinned' | 'archived'>>) =>
     ipcRenderer.invoke('threads:updateMeta', threadId, patch),
   getThreadTimeline: (threadId: string) => ipcRenderer.invoke('threads:getTimeline', threadId),
   getThreadTurnDiff: (threadId: string, summaryId: string) => ipcRenderer.invoke('threads:getTurnDiff', threadId, summaryId),
@@ -132,6 +136,8 @@ const api: AgentUiApi = {
   onThreadEvent: (cb: (envelope: ThreadEventEnvelope) => void) => subscribe('agentui:threadEvent', cb),
   onThreadStatus: (cb: (update: ThreadStatusUpdate) => void) => subscribe('agentui:threadStatus', cb),
   onExtensionUiRequest: (cb: (req: ExtensionUiRequest) => void) => subscribe('agentui:extensionUiRequest', cb),
+  onFocusThread: (cb: (threadId: string) => void) => subscribe('agentui:focusThread', cb),
+  onQuickChat: (cb: () => void) => subscribe('agentui:quickChat', cb),
 
   // ── 设置：MCP / 插件 / 技能 / 使用情况 ──
   getEngineMcp: (engine: ExtensionEngine, projectPath?: string | null) =>

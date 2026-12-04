@@ -24,6 +24,9 @@ describe('composer autocomplete (@file & /slash)', () => {
       start: 7,
       end: 15,
     })
+    expect(detectComposerTrigger('@session', 8)).toEqual({ kind: 'session', query: '', start: 0, end: 8 })
+    expect(detectComposerTrigger('see @session:pay', 16)).toEqual({ kind: 'session', query: 'pay', start: 4, end: 16 })
+    expect(detectComposerTrigger('@sessionnotes', 13)).toEqual({ kind: 'file', query: 'sessionnotes', start: 0, end: 13 })
   })
 
   it('detects leading /slash triggers but ignores mid-sentence slashes', () => {

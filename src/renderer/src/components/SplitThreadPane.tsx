@@ -176,6 +176,7 @@ export function SplitThreadPane({
                 <AssistantMessage
                   key={item.id}
                   item={item}
+                  engineLabel={HARNESS_LABELS[thread.harness]}
                   codeFontSize={codeFontSize}
                   collapseToolGroups={collapseToolGroups}
                   cwd={thread.cwd}

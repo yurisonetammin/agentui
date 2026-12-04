@@ -10,9 +10,17 @@ function extractText(node: ReactNode): string {
   return ''
 }
 
+function codeLanguage(children: ReactNode): string | null {
+  if (!isValidElement<{ className?: string }>(children)) return null
+  const match = children.props.className?.match(/language-([\w#+-]+)/)
+  return match?.[1] ?? null
+}
+
 function CodePre({ children, ...props }: ComponentPropsWithoutRef<'pre'>) {
   const [copied, setCopied] = useState(false)
   const [expanded, setExpanded] = useState(false)
+  const [showLines, setShowLines] = useState(false)
+  const language = codeLanguage(children)
   const raw = extractText(children).replace(/\n$/, '')
   const lines = raw.split('\n').length
   const foldable = lines > 12
@@ -29,7 +37,16 @@ function CodePre({ children, ...props }: ComponentPropsWithoutRef<'pre'>) {
   }
 
   return (
-    <div className="code-block-wrap">
+    <div className={`code-block-wrap${showLines ? ' is-numbered' : ''}`}>
+      {language && <span className="code-lang">{language}</span>}
+      <button type="button" className="code-lines-btn" aria-pressed={showLines} onClick={() => setShowLines((value) => !value)}>
+        行号
+      </button>
+      {showLines && (
+        <div className="code-gutter" aria-hidden="true">
+          {Array.from({ length: lines }, (_, index) => <span key={index}>{index + 1}</span>)}
+        </div>
+      )}
       <button type="button" className="code-copy-btn" onClick={handleCopy} title="复制代码">
         {copied ? <Check size={11} /> : <Copy size={11} />}
         <span>{copied ? '已复制' : '复制'}</span>

@@ -1,0 +1,794 @@
+/*
+ * Curated color theme presets (dark + light), wallpaper backdrop layers,
+ * and frosted glass surface overrides for AgentUI.
+ */
+
+/* Explicit mode overrides so user theme choice ('light' | 'dark' | 'system')
+ * overrides OS prefers-color-scheme cleanly. */
+:root[data-theme-mode="dark"] {
+  color-scheme: dark;
+  --bg-root: #18191b;
+  --bg-panel: #1e1f21;
+  --bg-elevated: #252628;
+  --bg-hover: #303234;
+  --bg-active: #343a37;
+  --bg-code: #141517;
+  --border: #303233;
+  --border-strong: #444746;
+  --text-primary: #edecea;
+  --text-secondary: #babcb9;
+  --text-muted: #929694;
+  --accent: #a7deca;
+  --accent-ink: #182a23;
+  --accent-soft: #2e3b35;
+  --pi-color: #7c8cff;
+  --pi-soft: rgba(124, 140, 255, 0.15);
+  --omp-color: #34d399;
+  --omp-soft: rgba(52, 211, 153, 0.15);
+  --prime-color: #fbbf24;
+  --prime-soft: rgba(251, 191, 36, 0.15);
+  --success: #34d399;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --diff-add-bg: rgba(34, 197, 94, 0.13);
+  --diff-add-text: #86efac;
+  --diff-del-bg: rgba(239, 68, 68, 0.14);
+  --diff-del-text: #fca5a5;
+  --cm-keyword: #c084fc;
+  --cm-string: #6ee7b7;
+  --cm-comment: #7c8594;
+  --cm-number: #fbbf24;
+  --cm-fn: #7dd3fc;
+  --cm-type: #93c5fd;
+  --cm-tag: #f9a8d4;
+  --cm-prop: #a5b4fc;
+}
+
+:root[data-theme-mode="light"] {
+  color-scheme: light;
+  --bg-root: #faf9f7;
+  --bg-panel: #f0efec;
+  --bg-elevated: #e9e8e5;
+  --bg-hover: #e1e2de;
+  --bg-active: #dce8e1;
+  --bg-code: #f0efed;
+  --border: #ddded9;
+  --border-strong: #b5bab5;
+  --text-primary: #252726;
+  --text-secondary: #525854;
+  --text-muted: #636a66;
+  --accent: #236247;
+  --accent-ink: #ffffff;
+  --accent-soft: #e0eee5;
+  --pi-color: #4d4e9b;
+  --pi-soft: #e8e6f6;
+  --omp-color: #236247;
+  --omp-soft: #dcece5;
+  --prime-color: #77571a;
+  --prime-soft: #f5e9cd;
+  --success: #246946;
+  --warning: #805510;
+  --danger: #a8313d;
+  --diff-add-bg: #e3efe7;
+  --diff-add-text: #245d40;
+  --diff-del-bg: #f5e3e4;
+  --diff-del-text: #9a303a;
+  --cm-keyword: #7c3aed;
+  --cm-string: #15803d;
+  --cm-comment: #6b7280;
+  --cm-number: #b45309;
+  --cm-fn: #1d4ed8;
+  --cm-type: #0369a1;
+  --cm-tag: #be185d;
+  --cm-prop: #4338ca;
+}
+
+/* ── Catppuccin (Mocha / Latte) ─────────────────────────────────────────── */
+:root[data-theme-preset="catppuccin"][data-theme-mode="dark"] {
+  --bg-root: #1e1e2e;
+  --bg-panel: #181825;
+  --bg-elevated: #28283c;
+  --bg-hover: #313244;
+  --bg-active: #3c3759;
+  --bg-code: #11111b;
+  --border: #313244;
+  --border-strong: #45475a;
+  --text-primary: #cdd6f4;
+  --text-secondary: #bac2de;
+  --text-muted: #9399b2;
+  --accent: #cba6f7;
+  --accent-ink: #11111b;
+  --accent-soft: rgba(203, 166, 247, 0.18);
+  --pi-color: #89b4fa;
+  --pi-soft: rgba(137, 180, 250, 0.16);
+  --omp-color: #a6e3a1;
+  --omp-soft: rgba(166, 227, 161, 0.16);
+  --prime-color: #f9e2af;
+  --prime-soft: rgba(249, 226, 175, 0.16);
+  --success: #a6e3a1;
+  --warning: #f9e2af;
+  --danger: #f38ba8;
+  --diff-add-bg: rgba(166, 227, 161, 0.14);
+  --diff-add-text: #a6e3a1;
+  --diff-del-bg: rgba(243, 139, 168, 0.15);
+  --diff-del-text: #f38ba8;
+  --cm-keyword: #cba6f7;
+  --cm-string: #a6e3a1;
+  --cm-comment: #6c7086;
+  --cm-number: #fab387;
+  --cm-fn: #89b4fa;
+  --cm-type: #f9e2af;
+  --cm-tag: #f38ba8;
+  --cm-prop: #94e2d5;
+}
+
+:root[data-theme-preset="catppuccin"][data-theme-mode="light"] {
+  --bg-root: #eff1f5;
+  --bg-panel: #e6e9ef;
+  --bg-elevated: #dce0e8;
+  --bg-hover: #ccd0da;
+  --bg-active: #e2d8f8;
+  --bg-code: #e6e9ef;
+  --border: #ccd0da;
+  --border-strong: #acb0be;
+  --text-primary: #4c4f69;
+  --text-secondary: #5c5f77;
+  --text-muted: #6c6f85;
+  --accent: #8839ef;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(136, 57, 239, 0.14);
+  --pi-color: #1e66f5;
+  --pi-soft: rgba(30, 102, 245, 0.13);
+  --omp-color: #40a02b;
+  --omp-soft: rgba(64, 160, 43, 0.13);
+  --prime-color: #df8e1d;
+  --prime-soft: rgba(223, 142, 29, 0.14);
+  --success: #40a02b;
+  --warning: #df8e1d;
+  --danger: #d20f39;
+  --diff-add-bg: rgba(64, 160, 43, 0.13);
+  --diff-add-text: #2a781c;
+  --diff-del-bg: rgba(210, 15, 57, 0.12);
+  --diff-del-text: #b30d31;
+  --cm-keyword: #8839ef;
+  --cm-string: #40a02b;
+  --cm-comment: #8c8fa1;
+  --cm-number: #fe640b;
+  --cm-fn: #1e66f5;
+  --cm-type: #df8e1d;
+  --cm-tag: #d20f39;
+  --cm-prop: #179299;
+}
+
+/* ── Tokyo Night (Night / Day) ──────────────────────────────────────────── */
+:root[data-theme-preset="tokyo-night"][data-theme-mode="dark"] {
+  --bg-root: #1a1b26;
+  --bg-panel: #16161e;
+  --bg-elevated: #24283b;
+  --bg-hover: #292e42;
+  --bg-active: #2e3c64;
+  --bg-code: #12131a;
+  --border: #292e42;
+  --border-strong: #414868;
+  --text-primary: #c0caf5;
+  --text-secondary: #a9b1d6;
+  --text-muted: #7882a8;
+  --accent: #7aa2f7;
+  --accent-ink: #0f1320;
+  --accent-soft: rgba(122, 162, 247, 0.18);
+  --pi-color: #7aa2f7;
+  --pi-soft: rgba(122, 162, 247, 0.16);
+  --omp-color: #9ece6a;
+  --omp-soft: rgba(158, 206, 106, 0.16);
+  --prime-color: #e0af68;
+  --prime-soft: rgba(224, 175, 104, 0.16);
+  --success: #9ece6a;
+  --warning: #e0af68;
+  --danger: #f7768e;
+  --diff-add-bg: rgba(158, 206, 106, 0.14);
+  --diff-add-text: #9ece6a;
+  --diff-del-bg: rgba(247, 118, 142, 0.15);
+  --diff-del-text: #f7768e;
+  --cm-keyword: #bb9af7;
+  --cm-string: #9ece6a;
+  --cm-comment: #565f89;
+  --cm-number: #ff9e64;
+  --cm-fn: #7aa2f7;
+  --cm-type: #2ac3de;
+  --cm-tag: #f7768e;
+  --cm-prop: #7dcfff;
+}
+
+:root[data-theme-preset="tokyo-night"][data-theme-mode="light"] {
+  --bg-root: #e6e7ed;
+  --bg-panel: #d8dae3;
+  --bg-elevated: #cfd2de;
+  --bg-hover: #c3c7d6;
+  --bg-active: #c8d6f4;
+  --bg-code: #d8dae3;
+  --border: #bfc4d4;
+  --border-strong: #9aa2bc;
+  --text-primary: #343b58;
+  --text-secondary: #4a5272;
+  --text-muted: #61698b;
+  --accent: #2e7de9;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(46, 125, 233, 0.14);
+  --pi-color: #2e7de9;
+  --pi-soft: rgba(46, 125, 233, 0.13);
+  --omp-color: #587539;
+  --omp-soft: rgba(88, 117, 57, 0.13);
+  --prime-color: #8c6c3e;
+  --prime-soft: rgba(140, 108, 62, 0.14);
+  --success: #387068;
+  --warning: #8f5e15;
+  --danger: #c64343;
+  --diff-add-bg: rgba(56, 112, 104, 0.13);
+  --diff-add-text: #275851;
+  --diff-del-bg: rgba(198, 67, 67, 0.12);
+  --diff-del-text: #a53030;
+  --cm-keyword: #7847bd;
+  --cm-string: #587539;
+  --cm-comment: #848cb5;
+  --cm-number: #b15c00;
+  --cm-fn: #2e7de9;
+  --cm-type: #007197;
+  --cm-tag: #c64343;
+  --cm-prop: #188092;
+}
+
+/* ── Dracula (Dark / Light) ─────────────────────────────────────────────── */
+:root[data-theme-preset="dracula"][data-theme-mode="dark"] {
+  --bg-root: #282a36;
+  --bg-panel: #21222c;
+  --bg-elevated: #313444;
+  --bg-hover: #3a3e52;
+  --bg-active: #44475a;
+  --bg-code: #191a21;
+  --border: #3a3d4e;
+  --border-strong: #565b73;
+  --text-primary: #f8f8f2;
+  --text-secondary: #d5d7e2;
+  --text-muted: #98a2c4;
+  --accent: #bd93f9;
+  --accent-ink: #191a21;
+  --accent-soft: rgba(189, 147, 249, 0.2);
+  --pi-color: #8be9fd;
+  --pi-soft: rgba(139, 233, 253, 0.15);
+  --omp-color: #50fa7b;
+  --omp-soft: rgba(80, 250, 123, 0.15);
+  --prime-color: #f1fa8c;
+  --prime-soft: rgba(241, 250, 140, 0.15);
+  --success: #50fa7b;
+  --warning: #ffb86c;
+  --danger: #ff5555;
+  --diff-add-bg: rgba(80, 250, 123, 0.14);
+  --diff-add-text: #50fa7b;
+  --diff-del-bg: rgba(255, 85, 85, 0.16);
+  --diff-del-text: #ff7b7b;
+  --cm-keyword: #ff79c6;
+  --cm-string: #f1fa8c;
+  --cm-comment: #6272a4;
+  --cm-number: #bd93f9;
+  --cm-fn: #50fa7b;
+  --cm-type: #8be9fd;
+  --cm-tag: #ff79c6;
+  --cm-prop: #ffb86c;
+}
+
+:root[data-theme-preset="dracula"][data-theme-mode="light"] {
+  --bg-root: #f8f8f2;
+  --bg-panel: #eeeee6;
+  --bg-elevated: #e5e5dc;
+  --bg-hover: #dcdcd1;
+  --bg-active: #e6dcfb;
+  --bg-code: #eeeee6;
+  --border: #d5d5ca;
+  --border-strong: #b4b4a8;
+  --text-primary: #282a36;
+  --text-secondary: #45485c;
+  --text-muted: #626780;
+  --accent: #7c3aed;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(124, 58, 237, 0.14);
+  --pi-color: #0284c7;
+  --pi-soft: rgba(2, 132, 199, 0.13);
+  --omp-color: #15803d;
+  --omp-soft: rgba(21, 128, 61, 0.13);
+  --prime-color: #b45309;
+  --prime-soft: rgba(180, 83, 9, 0.13);
+  --success: #15803d;
+  --warning: #b45309;
+  --danger: #dc2626;
+  --diff-add-bg: rgba(21, 128, 61, 0.12);
+  --diff-add-text: #166534;
+  --diff-del-bg: rgba(220, 38, 38, 0.12);
+  --diff-del-text: #b91c1c;
+  --cm-keyword: #db2777;
+  --cm-string: #a16207;
+  --cm-comment: #6b7280;
+  --cm-number: #7c3aed;
+  --cm-fn: #15803d;
+  --cm-type: #0369a1;
+  --cm-tag: #db2777;
+  --cm-prop: #c2410c;
+}
+
+/* ── Nord (Polar Night / Snow Storm) ────────────────────────────────────── */
+:root[data-theme-preset="nord"][data-theme-mode="dark"] {
+  --bg-root: #2e3440;
+  --bg-panel: #272c36;
+  --bg-elevated: #3b4252;
+  --bg-hover: #434c5e;
+  --bg-active: #394d5c;
+  --bg-code: #212630;
+  --border: #3b4252;
+  --border-strong: #4c566a;
+  --text-primary: #eceff4;
+  --text-secondary: #d8dee9;
+  --text-muted: #98a4b8;
+  --accent: #88c0d0;
+  --accent-ink: #1d222b;
+  --accent-soft: rgba(136, 192, 208, 0.18);
+  --pi-color: #81a1c1;
+  --pi-soft: rgba(129, 161, 193, 0.18);
+  --omp-color: #a3be8c;
+  --omp-soft: rgba(163, 190, 140, 0.16);
+  --prime-color: #ebcb8b;
+  --prime-soft: rgba(235, 203, 139, 0.16);
+  --success: #a3be8c;
+  --warning: #ebcb8b;
+  --danger: #bf616a;
+  --diff-add-bg: rgba(163, 190, 140, 0.15);
+  --diff-add-text: #a3be8c;
+  --diff-del-bg: rgba(191, 97, 106, 0.18);
+  --diff-del-text: #e0838c;
+  --cm-keyword: #81a1c1;
+  --cm-string: #a3be8c;
+  --cm-comment: #6d7a94;
+  --cm-number: #b48ead;
+  --cm-fn: #88c0d0;
+  --cm-type: #8fbcbb;
+  --cm-tag: #bf616a;
+  --cm-prop: #d8dee9;
+}
+
+:root[data-theme-preset="nord"][data-theme-mode="light"] {
+  --bg-root: #eceff4;
+  --bg-panel: #e5e9f0;
+  --bg-elevated: #d8dee9;
+  --bg-hover: #cdd4e1;
+  --bg-active: #d3e1ec;
+  --bg-code: #e5e9f0;
+  --border: #ccd3e0;
+  --border-strong: #aab4c7;
+  --text-primary: #2e3440;
+  --text-secondary: #3b4252;
+  --text-muted: #556075;
+  --accent: #5e81ac;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(94, 129, 172, 0.15);
+  --pi-color: #5e81ac;
+  --pi-soft: rgba(94, 129, 172, 0.14);
+  --omp-color: #4f7742;
+  --omp-soft: rgba(79, 119, 66, 0.14);
+  --prime-color: #9a6d2a;
+  --prime-soft: rgba(154, 109, 42, 0.14);
+  --success: #4f7742;
+  --warning: #9a6d2a;
+  --danger: #b54853;
+  --diff-add-bg: rgba(79, 119, 66, 0.13);
+  --diff-add-text: #3a5d2f;
+  --diff-del-bg: rgba(181, 72, 83, 0.13);
+  --diff-del-text: #97343e;
+  --cm-keyword: #5e81ac;
+  --cm-string: #4f7742;
+  --cm-comment: #76839b;
+  --cm-number: #925e89;
+  --cm-fn: #3b6ea5;
+  --cm-type: #2f7d7a;
+  --cm-tag: #b54853;
+  --cm-prop: #4c566a;
+}
+
+/* ── Codex Slate ────────────────────────────────────────────────────────── */
+:root[data-theme-preset="codex-slate"][data-theme-mode="dark"] {
+  --bg-root: #1b1f2b;
+  --bg-panel: #161a24;
+  --bg-elevated: #232939;
+  --bg-hover: #2c3347;
+  --bg-active: #253b3c;
+  --bg-code: #11151e;
+  --border: #2b3245;
+  --border-strong: #414b66;
+  --text-primary: #e6edf7;
+  --text-secondary: #b7c2d6;
+  --text-muted: #8895ae;
+  --accent: #5eead4;
+  --accent-ink: #0a201d;
+  --accent-soft: rgba(94, 234, 212, 0.16);
+  --pi-color: #818cf8;
+  --pi-soft: rgba(129, 140, 248, 0.16);
+  --omp-color: #34d399;
+  --omp-soft: rgba(52, 211, 153, 0.16);
+  --prime-color: #fbbf24;
+  --prime-soft: rgba(251, 191, 36, 0.16);
+  --success: #34d399;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --diff-add-bg: rgba(52, 211, 153, 0.14);
+  --diff-add-text: #6ee7b7;
+  --diff-del-bg: rgba(248, 113, 113, 0.15);
+  --diff-del-text: #fca5a5;
+  --cm-keyword: #c4b5fd;
+  --cm-string: #6ee7b7;
+  --cm-comment: #6e7c97;
+  --cm-number: #fbbf24;
+  --cm-fn: #7dd3fc;
+  --cm-type: #5eead4;
+  --cm-tag: #f472b6;
+  --cm-prop: #93c5fd;
+}
+
+:root[data-theme-preset="codex-slate"][data-theme-mode="light"] {
+  --bg-root: #f4f6fa;
+  --bg-panel: #eaedf4;
+  --bg-elevated: #e1e5ef;
+  --bg-hover: #d5dbe8;
+  --bg-active: #d7ece9;
+  --bg-code: #eaeef5;
+  --border: #d0d7e5;
+  --border-strong: #aab4c8;
+  --text-primary: #1e2433;
+  --text-secondary: #434c63;
+  --text-muted: #616b85;
+  --accent: #0f766e;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(15, 118, 110, 0.14);
+  --pi-color: #4f46e5;
+  --pi-soft: rgba(79, 70, 229, 0.13);
+  --omp-color: #0f766e;
+  --omp-soft: rgba(15, 118, 110, 0.14);
+  --prime-color: #b45309;
+  --prime-soft: rgba(180, 83, 9, 0.13);
+  --success: #15803d;
+  --warning: #b45309;
+  --danger: #be123c;
+  --diff-add-bg: rgba(21, 128, 61, 0.12);
+  --diff-add-text: #166534;
+  --diff-del-bg: rgba(190, 18, 60, 0.12);
+  --diff-del-text: #9f1239;
+  --cm-keyword: #6d28d9;
+  --cm-string: #0f766e;
+  --cm-comment: #64748b;
+  --cm-number: #b45309;
+  --cm-fn: #1d4ed8;
+  --cm-type: #0369a1;
+  --cm-tag: #be185d;
+  --cm-prop: #4338ca;
+}
+
+/* ── Rosé Pine (Main / Dawn) ────────────────────────────────────────────── */
+:root[data-theme-preset="rose-pine"][data-theme-mode="dark"] {
+  --bg-root: #191724;
+  --bg-panel: #1f1d2e;
+  --bg-elevated: #26233a;
+  --bg-hover: #312d47;
+  --bg-active: #403647;
+  --bg-code: #14121d;
+  --border: #2e2a42;
+  --border-strong: #4a4563;
+  --text-primary: #e0def4;
+  --text-secondary: #bcb8d8;
+  --text-muted: #908caa;
+  --accent: #ebbcba;
+  --accent-ink: #191724;
+  --accent-soft: rgba(235, 188, 186, 0.18);
+  --pi-color: #c4a7e7;
+  --pi-soft: rgba(196, 167, 231, 0.16);
+  --omp-color: #9ccfd8;
+  --omp-soft: rgba(156, 207, 216, 0.16);
+  --prime-color: #f6c177;
+  --prime-soft: rgba(246, 193, 119, 0.16);
+  --success: #9ccfd8;
+  --warning: #f6c177;
+  --danger: #eb6f92;
+  --diff-add-bg: rgba(156, 207, 216, 0.15);
+  --diff-add-text: #9ccfd8;
+  --diff-del-bg: rgba(235, 111, 146, 0.16);
+  --diff-del-text: #eb6f92;
+  --cm-keyword: #31748f;
+  --cm-string: #f6c177;
+  --cm-comment: #6e6a86;
+  --cm-number: #ebbcba;
+  --cm-fn: #c4a7e7;
+  --cm-type: #9ccfd8;
+  --cm-tag: #eb6f92;
+  --cm-prop: #e0def4;
+}
+
+:root[data-theme-preset="rose-pine"][data-theme-mode="light"] {
+  --bg-root: #faf4ed;
+  --bg-panel: #f2e9e1;
+  --bg-elevated: #eae0d6;
+  --bg-hover: #e1d5ca;
+  --bg-active: #eedee1;
+  --bg-code: #f2e9e1;
+  --border: #dfd4ca;
+  --border-strong: #c2b5aa;
+  --text-primary: #575279;
+  --text-secondary: #6e698f;
+  --text-muted: #797593;
+  --accent: #b4637a;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(180, 99, 122, 0.14);
+  --pi-color: #907aa9;
+  --pi-soft: rgba(144, 122, 169, 0.15);
+  --omp-color: #286983;
+  --omp-soft: rgba(40, 105, 131, 0.14);
+  --prime-color: #ea9d34;
+  --prime-soft: rgba(234, 157, 52, 0.16);
+  --success: #286983;
+  --warning: #b97517;
+  --danger: #b4637a;
+  --diff-add-bg: rgba(40, 105, 131, 0.12);
+  --diff-add-text: #22586e;
+  --diff-del-bg: rgba(180, 99, 122, 0.14);
+  --diff-del-text: #94465c;
+  --cm-keyword: #286983;
+  --cm-string: #b97517;
+  --cm-comment: #9893a5;
+  --cm-number: #d7827e;
+  --cm-fn: #907aa9;
+  --cm-type: #56949f;
+  --cm-tag: #b4637a;
+  --cm-prop: #575279;
+}
+
+/* ── OLED Pure Black / High-Contrast White ──────────────────────────────── */
+:root[data-theme-preset="oled"][data-theme-mode="dark"] {
+  --bg-root: #000000;
+  --bg-panel: #0a0b0d;
+  --bg-elevated: #14161a;
+  --bg-hover: #1e2127;
+  --bg-active: #142b29;
+  --bg-code: #050507;
+  --border: #20232a;
+  --border-strong: #363b45;
+  --text-primary: #f4f4f5;
+  --text-secondary: #c4c7ce;
+  --text-muted: #8b909a;
+  --accent: #5eead4;
+  --accent-ink: #041917;
+  --accent-soft: rgba(94, 234, 212, 0.16);
+  --pi-color: #818cf8;
+  --pi-soft: rgba(129, 140, 248, 0.16);
+  --omp-color: #34d399;
+  --omp-soft: rgba(52, 211, 153, 0.16);
+  --prime-color: #fbbf24;
+  --prime-soft: rgba(251, 191, 36, 0.16);
+  --success: #34d399;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --diff-add-bg: rgba(52, 211, 153, 0.14);
+  --diff-add-text: #6ee7b7;
+  --diff-del-bg: rgba(248, 113, 113, 0.16);
+  --diff-del-text: #fca5a5;
+  --cm-keyword: #c084fc;
+  --cm-string: #6ee7b7;
+  --cm-comment: #6e7681;
+  --cm-number: #fbbf24;
+  --cm-fn: #7dd3fc;
+  --cm-type: #5eead4;
+  --cm-tag: #f472b6;
+  --cm-prop: #93c5fd;
+}
+
+:root[data-theme-preset="oled"][data-theme-mode="light"] {
+  --bg-root: #ffffff;
+  --bg-panel: #f5f6f7;
+  --bg-elevated: #ebedf0;
+  --bg-hover: #dfe3e8;
+  --bg-active: #d9eeea;
+  --bg-code: #f5f6f7;
+  --border: #dce0e5;
+  --border-strong: #b1b8c2;
+  --text-primary: #111315;
+  --text-secondary: #3b4048;
+  --text-muted: #5d646f;
+  --accent: #0f766e;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(15, 118, 110, 0.13);
+  --pi-color: #4f46e5;
+  --pi-soft: rgba(79, 70, 229, 0.12);
+  --omp-color: #0f766e;
+  --omp-soft: rgba(15, 118, 110, 0.13);
+  --prime-color: #b45309;
+  --prime-soft: rgba(180, 83, 9, 0.13);
+  --success: #15803d;
+  --warning: #b45309;
+  --danger: #dc2626;
+  --diff-add-bg: rgba(21, 128, 61, 0.11);
+  --diff-add-text: #166534;
+  --diff-del-bg: rgba(220, 38, 38, 0.11);
+  --diff-del-text: #b91c1c;
+  --cm-keyword: #6d28d9;
+  --cm-string: #0f766e;
+  --cm-comment: #6b7280;
+  --cm-number: #b45309;
+  --cm-fn: #1d4ed8;
+  --cm-type: #0369a1;
+  --cm-tag: #be185d;
+  --cm-prop: #4338ca;
+}
+
+/* Map highlight.js tokens onto theme-preset variables across all 16 palettes */
+.ws-preview-code .hljs { color: var(--text-primary); background: transparent; }
+.hljs-comment, .hljs-quote { color: var(--cm-comment); font-style: italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-doctag { color: var(--cm-keyword); }
+.hljs-string, .hljs-regexp, .hljs-addition { color: var(--cm-string); }
+.hljs-number, .hljs-symbol, .hljs-bullet, .hljs-meta { color: var(--cm-number); }
+.hljs-title, .hljs-section, .hljs-name { color: var(--cm-fn); }
+.hljs-attr, .hljs-attribute, .hljs-variable, .hljs-template-variable { color: var(--cm-prop); }
+.hljs-type, .hljs-built_in, .hljs-builtin-name, .hljs-class .hljs-title { color: var(--cm-type); }
+.hljs-tag { color: var(--cm-tag); }
+.hljs-deletion { color: var(--danger); }
+
+/* Replace hardcoded blue accents so theme presets govern every badge */
+.status-chip {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  background: var(--accent-soft);
+}
+
+.fork-node-card.highlighted {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* ── Wallpaper Backdrop & Frosted Glass Surfaces ────────────────────────── */
+.app-shell {
+  position: relative;
+  isolation: isolate;
+}
+
+.app-shell > :not(.wallpaper-backdrop) {
+  position: relative;
+  z-index: 1;
+}
+
+.app-shell > .topbar {
+  z-index: 20;
+}
+
+.app-shell > .modal-backdrop {
+  z-index: 50;
+}
+
+.wallpaper-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--bg-root);
+}
+
+.wallpaper-media {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  filter: blur(var(--wallpaper-blur, 0px));
+  will-change: filter, transform;
+}
+
+.wallpaper-media.is-cover,
+.wallpaper-gradient {
+  object-fit: cover;
+  transform: scale(var(--wallpaper-blur-scale, 1));
+}
+
+.wallpaper-media.is-contain {
+  object-fit: contain;
+}
+
+.wallpaper-veil {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: color-mix(in srgb, color-mix(in srgb, #000 55%, var(--bg-root)) var(--wallpaper-veil, 28%), transparent);
+}
+
+:root[data-theme-mode="light"] .wallpaper-veil {
+  background: color-mix(in srgb, var(--bg-root) var(--wallpaper-veil, 28%), transparent);
+}
+
+/* Frosted glass only activates when a wallpaper/gradient is enabled */
+.app-shell[data-wallpaper-active="true"] {
+  background: transparent;
+  --glass-panel: color-mix(in srgb, var(--bg-panel) var(--glass-panel-alpha, 84%), transparent);
+  --glass-elevated: color-mix(in srgb, var(--bg-elevated) var(--glass-elevated-alpha, 88%), transparent);
+  --glass-root: color-mix(in srgb, var(--bg-root) var(--glass-root-alpha, 70%), transparent);
+  --glass-settings-bg: color-mix(in srgb, var(--bg-root) var(--glass-settings-alpha, 56%), transparent);
+  --glass-code: color-mix(in srgb, var(--bg-code) var(--glass-code-alpha, 92%), transparent);
+  --glass-floating: color-mix(in srgb, var(--bg-panel) var(--glass-floating-alpha, 94%), transparent);
+  --glass-border: color-mix(in srgb, var(--border-strong) 58%, transparent);
+}
+
+/* Translucent structural canvas — intentionally NO backdrop-filter so child
+ * backdrop-filters and fixed modals continue to sample the wallpaper cleanly. */
+.app-shell[data-wallpaper-active="true"] .main-pane,
+.app-shell[data-wallpaper-active="true"] .split-thread-pane {
+  background: var(--glass-root);
+}
+
+.app-shell[data-wallpaper-active="true"] .settings-scroll {
+  background: var(--glass-settings-bg);
+}
+
+.app-shell[data-wallpaper-active="true"] .workspace-side {
+  background: transparent;
+}
+
+/* Frosted chrome, sidebars, drawers, and settings cards */
+.app-shell[data-wallpaper-active="true"] .topbar,
+.app-shell[data-wallpaper-active="true"] .sidebar,
+.app-shell[data-wallpaper-active="true"] .settings-sidebar,
+.app-shell[data-wallpaper-active="true"] .workspace-side .diff-panel,
+.app-shell[data-wallpaper-active="true"] .terminal-surface,
+.app-shell[data-wallpaper-active="true"] .settings-card,
+.app-shell[data-wallpaper-active="true"] .split-pane-header,
+.app-shell[data-wallpaper-active="true"] .split-pane-composer {
+  background: var(--glass-panel);
+  backdrop-filter: var(--glass-backdrop);
+  border-color: var(--glass-border);
+}
+
+.app-shell[data-wallpaper-active="true"] .engine-switcher-trigger {
+  background: color-mix(in srgb, var(--bg-root) var(--glass-panel-alpha, 84%), transparent);
+  border-color: var(--glass-border);
+}
+
+/* Frosted interactive cards */
+.app-shell[data-wallpaper-active="true"] .composer-box,
+.app-shell[data-wallpaper-active="true"] .msg-user {
+  background: var(--glass-elevated);
+  border-color: var(--glass-border);
+  backdrop-filter: var(--glass-backdrop);
+}
+
+.app-shell[data-wallpaper-active="true"] .tool-card,
+.app-shell[data-wallpaper-active="true"] .thinking-card,
+.app-shell[data-wallpaper-active="true"] .approval-card,
+.app-shell[data-wallpaper-active="true"] .subagent-card,
+.app-shell[data-wallpaper-active="true"] .recent-project,
+.app-shell[data-wallpaper-active="true"] .turn-changes,
+.app-shell[data-wallpaper-active="true"] .empty-state,
+.app-shell[data-wallpaper-active="true"] .sidebar-live-bar {
+  background: var(--glass-panel);
+  backdrop-filter: var(--glass-backdrop);
+}
+
+.app-shell[data-wallpaper-active="true"] .floating-card,
+.app-shell[data-wallpaper-active="true"] .modal-card,
+.app-shell[data-wallpaper-active="true"] .command-palette,
+.app-shell[data-wallpaper-active="true"] .autocomplete-popover {
+  background: var(--glass-floating);
+  backdrop-filter: var(--glass-backdrop);
+}
+
+/* Code & terminal surfaces keep higher legibility */
+.app-shell[data-wallpaper-active="true"] .tool-pre,
+.app-shell[data-wallpaper-active="true"] .tool-pre-virtual,
+.app-shell[data-wallpaper-active="true"] .markdown-body pre,
+.app-shell[data-wallpaper-active="true"] .diff-viewer,
+.app-shell[data-wallpaper-active="true"] .ws-preview-code,
+.app-shell[data-wallpaper-active="true"] .terminal-output-wrap,
+.app-shell[data-wallpaper-active="true"] .cm-editor-host .cm-editor {
+  background: var(--glass-code);
+}
+
+.app-shell[data-wallpaper-active="true"] .cm-editor-host .cm-gutters {
+  background: var(--glass-panel);
+}

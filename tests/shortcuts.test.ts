@@ -22,6 +22,10 @@ describe('matchGlobalShortcut', () => {
     expect(matchGlobalShortcut(keyEvent({ key: '3', ctrlKey: true }))).toBe('switch-prime')
     expect(matchGlobalShortcut(keyEvent({ key: ',', ctrlKey: true }))).toBe('toggle-settings')
     expect(matchGlobalShortcut(keyEvent({ key: '/', ctrlKey: true }))).toBe('toggle-shortcuts')
+    expect(matchGlobalShortcut(keyEvent({ key: 'f', ctrlKey: true }))).toBe('search-conversation')
+    expect(matchGlobalShortcut(keyEvent({ key: 'Tab', ctrlKey: true }))).toBe('next-session')
+    expect(matchGlobalShortcut(keyEvent({ key: 'Tab', ctrlKey: true, shiftKey: true }))).toBe('previous-session')
+    expect(matchGlobalShortcut(keyEvent({ key: 'm', ctrlKey: true, shiftKey: true }))).toBe('open-sessions')
     expect(matchGlobalShortcut(keyEvent({ key: 'Escape' }))).toBe('escape')
   })
 

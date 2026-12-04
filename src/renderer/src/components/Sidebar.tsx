@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertCircle, ChevronRight, Columns2, FolderGit2, FolderPlus, GitFork, History, Keyboard, Loader2, Plus, RefreshCw, Search, Settings, Shield, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react'
-import { relativeTime, statusDotClass, statusLabel } from '../workbench'
+import { AlertCircle, Bot, Check, ChevronRight, ChevronsUpDown, Columns2, Focus, FolderGit2, FolderPlus, GitBranch, GitFork, History, Keyboard, ListTree, Loader2, PanelLeft, Pin, Plus, RefreshCw, Search, Settings, Shield, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react'
+import { getConnectedHarnesses, relativeTime, statusDotClass, statusLabel } from '../workbench'
 import {
-  HARNESS_IDS,
   HARNESS_LABELS,
   type CliSessionSummary,
   type ExtensionUiRequest,
@@ -35,6 +34,7 @@ export function Sidebar({
   onRefreshHarnesses,
   onOpenShortcuts,
   onOpenSettings,
+  onOpenEngineSettings,
   onOpenPalette,
   onStartDraft,
   onAddProject,
@@ -47,6 +47,13 @@ export function Sidebar({
   onRenameThread,
   onResumeCliSession,
   onRefreshCliSessions,
+  rail = false,
+  activeBranch = null,
+  onToggleRail,
+  onOpenSessionManager,
+  onOpenAgentHub,
+  onToggleFocus,
+  focusMode = false,
 }: {
   harnesses: Record<HarnessId, HarnessStatus>
   activeHarness: HarnessId
@@ -61,6 +68,7 @@ export function Sidebar({
   onRefreshHarnesses: () => void
   onOpenShortcuts: () => void
   onOpenSettings: () => void
+  onOpenEngineSettings?: () => void
   onOpenPalette: () => void
   onStartDraft: () => void
   onAddProject: () => void
@@ -73,13 +81,46 @@ export function Sidebar({
   onRenameThread: (threadId: string, title: string) => void
   onResumeCliSession: (session: CliSessionSummary) => void
   onRefreshCliSessions: () => void
+  rail?: boolean
+  activeBranch?: string | null
+  onToggleRail?: () => void
+  onOpenSessionManager?: () => void
+  onOpenAgentHub?: () => void
+  onToggleFocus?: () => void
+  focusMode?: boolean
 }) {
   const [showCliSessions, setShowCliSessions] = useState(false)
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({})
   const [now, setNow] = useState(Date.now)
   const [editingThreadId, setEditingThreadId] = useState<string | null>(null)
   const [editingTitle, setEditingTitle] = useState('')
+  const [switcherOpen, setSwitcherOpen] = useState(false)
   const cancelRenameRef = useRef(false)
+  const switcherRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    if (!switcherOpen) return
+    function onPointerDown(e: PointerEvent) {
+      if (switcherRef.current && e.target instanceof Node && !switcherRef.current.contains(e.target)) {
+        setSwitcherOpen(false)
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape' && !e.isComposing) {
+        e.preventDefault()
+        e.stopPropagation()
+        setSwitcherOpen(false)
+        triggerRef.current?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [switcherOpen])
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000)
@@ -125,13 +166,147 @@ export function Sidebar({
       (t.status === 'streaming' || t.status === 'starting' || t.status === 'compacting'),
   )
   const hasLiveStatus = waitingThreads.length > 0 || runningThreads.length > 0
+  const connectedHarnesses = getConnectedHarnesses(harnesses)
+  const activeStatus = harnesses[activeHarness]
+  const activeTitle =
+    connectedHarnesses.length === 0 && !activeStatus?.ready
+      ? '暂无已连接引擎'
+      : HARNESS_LABELS[activeHarness]
+  const activeSub = activeStatus?.ready
+    ? `${activeStatus.version ?? '就绪'}${connectedHarnesses.length > 1 ? ` · ${connectedHarnesses.length} 个可用` : ''}`
+    : connectedHarnesses.length > 0
+      ? `未连接 · ${connectedHarnesses.length} 个可用`
+      : '未连接'
 
   return (
-    <aside className="sidebar">
+    <aside className={`sidebar${rail ? ' is-rail' : ''}`}>
+      <div className="sidebar-engine-switcher" ref={switcherRef}>
+        <button
+          ref={triggerRef}
+          type="button"
+          className={`engine-switcher-trigger${switcherOpen ? ' is-open' : ''}`}
+          aria-haspopup="listbox"
+          aria-expanded={switcherOpen}
+          aria-controls="sidebar-engine-menu"
+          aria-label="切换引擎"
+          title={activeStatus?.path ? `${HARNESS_LABELS[activeHarness]} · ${activeStatus.path}` : activeTitle}
+          onClick={() => setSwitcherOpen((open) => !open)}
+        >
+          <span className="engine-switcher-mark">
+            <span className={`engine-mark tag-${activeHarness}`}>{ENGINE_MARKS[activeHarness]}</span>
+            <span className={`dot ${activeStatus?.ready ? 'dot-ready' : 'dot-idle'}`} />
+          </span>
+          <span className="engine-switcher-meta">
+            <span className="engine-switcher-name">{activeTitle}</span>
+            <span className="engine-switcher-sub">{activeSub}</span>
+          </span>
+          <ChevronsUpDown size={14} className="engine-switcher-chevron" />
+        </button>
+
+        {switcherOpen && (
+          <div
+            id="sidebar-engine-menu"
+            className="engine-switcher-menu floating-card"
+            role="listbox"
+            aria-label="已连接的引擎"
+          >
+            <div className="engine-switcher-menu-head">
+              <span>切换引擎（{connectedHarnesses.length}）</span>
+              <button
+                type="button"
+                className="icon-btn"
+                title="重新探测引擎"
+                aria-label="重新探测引擎"
+                onClick={onRefreshHarnesses}
+              >
+                <RefreshCw size={12} />
+              </button>
+            </div>
+            {connectedHarnesses.length > 0 ? (
+              <div className="engine-switcher-list">
+                {connectedHarnesses.map((status) => {
+                  const isActive = activeHarness === status.id
+                  return (
+                    <button
+                      key={status.id}
+                      type="button"
+                      role="option"
+                      aria-selected={isActive}
+                      data-harness-id={status.id}
+                      className={`engine-switcher-option${isActive ? ' is-active' : ''}`}
+                      title={status.path ?? HARNESS_LABELS[status.id]}
+                      onClick={() => {
+                        onSelectHarness(status.id)
+                        setSwitcherOpen(false)
+                      }}
+                    >
+                      <span className={`engine-mark tag-${status.id}`}>{ENGINE_MARKS[status.id]}</span>
+                      <span className="engine-switcher-option-copy">
+                        <span className="engine-switcher-option-name">{HARNESS_LABELS[status.id]}</span>
+                        <span className="engine-switcher-option-ver">{status.version ?? '就绪'}</span>
+                      </span>
+                      <span className="dot dot-ready" />
+                      {isActive && <Check size={14} className="engine-switcher-check" />}
+                    </button>
+                  )
+                })}
+              </div>
+            ) : (
+              <div className="engine-switcher-empty">
+                <span>暂无已连接的引擎</span>
+                <button
+                  type="button"
+                  className="btn-small"
+                  onClick={() => {
+                    setSwitcherOpen(false)
+                    ;(onOpenEngineSettings ?? onOpenSettings)()
+                  }}
+                >
+                  前往引擎设置
+                </button>
+              </div>
+            )}
+            <div className="engine-switcher-menu-foot">
+              <button
+                type="button"
+                className="engine-switcher-manage"
+                onClick={() => {
+                  setSwitcherOpen(false)
+                  ;(onOpenEngineSettings ?? onOpenSettings)()
+                }}
+              >
+                <Settings size={12} />
+                <span>管理引擎与路径…</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="sidebar-header">
         <button type="button" className="sidebar-search" onClick={onOpenPalette}>
           <Search size={14} /><span>搜索会话</span><kbd>Ctrl K</kbd>
         </button>
+        {onOpenSessionManager && (
+          <button type="button" className="icon-btn" title="会话管理 (Ctrl+Shift+M)" aria-label="会话管理" onClick={onOpenSessionManager}>
+            <ListTree size={16} />
+          </button>
+        )}
+        {onOpenAgentHub && (
+          <button type="button" className="icon-btn" title="Agent Hub" aria-label="Agent Hub" onClick={onOpenAgentHub}>
+            <Bot size={16} />
+          </button>
+        )}
+        {onToggleFocus && (
+          <button type="button" className="icon-btn" title={focusMode ? '退出专注模式' : '专注模式'} aria-label={focusMode ? '退出专注模式' : '进入专注模式'} aria-pressed={focusMode} onClick={onToggleFocus}>
+            <Focus size={16} />
+          </button>
+        )}
+        {onToggleRail && (
+          <button type="button" className="icon-btn" title={rail ? '展开侧栏' : '收起侧栏'} aria-label={rail ? '展开侧栏' : '收起侧栏'} onClick={onToggleRail}>
+            <PanelLeft size={16} />
+          </button>
+        )}
         <button type="button" className="icon-btn" title="新建会话" aria-label="新建会话" onClick={onStartDraft}><Plus size={17} /></button>
       </div>
 
@@ -193,12 +368,14 @@ export function Sidebar({
           <span>项目与会话</span>
           <button type="button" className="btn-small" onClick={onAddProject}>
             <FolderPlus size={12} />
-            添加项目
+            <span className="sidebar-add-label">添加项目</span>
           </button>
         </div>
 
         {projects.map((project) => {
-          const projectThreads = threads.filter((t) => t.projectId === project.id).sort((a, b) => b.updatedAt - a.updatedAt)
+          const projectThreads = threads
+            .filter((t) => t.projectId === project.id && !t.archived)
+            .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt)
           const expanded = !collapsedProjects[project.id]
 
           return (
@@ -209,7 +386,10 @@ export function Sidebar({
                   onClick={() => setCollapsedProjects((prev) => ({ ...prev, [project.id]: expanded }))}>
                   <ChevronRight size={13} className={expanded ? 'project-chevron expanded' : 'project-chevron'} />
                   <FolderGit2 size={14} />
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{project.name}</span>
+                  <span className="project-label" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{project.name}</span>
+                  {activeProjectId === project.id && activeBranch && (
+                    <span className="project-branch" title={activeBranch}><GitBranch size={11} /><span>{activeBranch}</span></span>
+                  )}
                 </button>
                 <div className="project-actions">
                   <button
@@ -248,7 +428,7 @@ export function Sidebar({
                   return (
                     <div
                       key={t.id}
-                      className={`thread-row ${activeThreadId === t.id ? 'active' : ''}`}
+                      className={`thread-row is-${t.status}${activeThreadId === t.id ? ' active' : ''}${t.pinned ? ' is-pinned' : ''}`}
                       onClick={() => {
                         if (!isEditing) onSelectThread(t.id)
                       }}
@@ -292,13 +472,20 @@ export function Sidebar({
                               onBlur={() => commitRename(t)}
                             />
                           ) : (
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{t.title}</span>
+                            <span className="thread-label" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{t.title}</span>
                           )}
                         </div>
+                        {!isEditing && (
+                          <div className="thread-subtitle">
+                            {t.pinned && <Pin size={10} aria-label="已置顶" />}
+                            <span>{HARNESS_LABELS[t.harness]}</span>
+                            {t.worktreeBranch && <span className="thread-branch">{t.worktreeBranch}</span>}
+                            <time dateTime={new Date(t.updatedAt).toISOString()}>{relativeTime(t.updatedAt, now)}</time>
+                          </div>
+                        )}
                       </div>
                       {t.parentThreadId && <span className="fork-tag" title="分叉会话" aria-label="分叉会话"><GitFork size={11} /></span>}
                       {splitThreadId === t.id && <span className="split-tag" title="正在右侧分屏显示">分屏</span>}
-                      <time className="thread-time" dateTime={new Date(t.updatedAt).toISOString()}>{relativeTime(t.updatedAt, now)}</time>
                       {onOpenInSplit && t.id !== activeThreadId && (
                         <button
                           type="button"
@@ -383,20 +570,6 @@ export function Sidebar({
         </div>
       </div>
       <footer className="sidebar-footer">
-        <div className="engine-strip" role="group" aria-label="引擎状态">
-          {HARNESS_IDS.map((id) => {
-            const status = harnesses[id]
-            const label = `${HARNESS_LABELS[id]} · ${status?.ready ? status.version ?? '就绪' : '未就绪'}`
-            return (
-              <button key={id} type="button" className={`engine-pill ${activeHarness === id ? 'active' : ''}`}
-                aria-label={label} aria-pressed={activeHarness === id} title={status?.path ? `${label}\n${status.path}` : label}
-                onClick={() => onSelectHarness(id)}>
-                <span className={`engine-mark tag-${id}`}>{ENGINE_MARKS[id]}</span>
-                <span className={`dot ${status?.ready ? 'dot-ready' : 'dot-idle'}`} />
-              </button>
-            )
-          })}
-        </div>
         <div className="sidebar-footer-actions">
           <button type="button" className="icon-btn" title="设置 (Ctrl+,)" aria-label="设置" onClick={onOpenSettings}><Settings size={15} /></button>
           <button type="button" className="icon-btn" title="重新探测引擎" aria-label="重新探测引擎" onClick={onRefreshHarnesses}><RefreshCw size={14} /></button>

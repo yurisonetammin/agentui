@@ -6,7 +6,6 @@ import {
   ChevronDown,
   ChevronRight,
   FolderGit2,
-  FolderPlus,
   GitBranch,
   GitCompareArrows,
   GitFork,
@@ -29,9 +28,21 @@ import {
   parseBuiltinSlashCommand,
 } from '@shared/composer-autocomplete'
 import { applyRpcEventToTimeline } from '@shared/event-reducer'
+import type { UsageReport } from '@shared/extensions'
 import type { LinkedPullRequest } from '@shared/git-pr'
 import { matchGlobalShortcut, runningMessageAction } from '@shared/shortcuts'
+import { buildAgentHub, type AgentHubChild } from '@shared/agent-hub'
+import { deriveCustomThemeCssVars } from '@shared/custom-theme'
+import { exportTimeline, sessionExportFileName, type SessionExportFormat } from '@shared/session-export'
+import { buildSessionExcerpt, expandSessionMentions, filterSessionMentions, formatSessionMention } from '@shared/session-mention'
 import { DEFAULT_APPEARANCE, DEFAULT_CONVERSATION, THINKING_LABELS, type AppearanceSettings, type ConversationSettings, type HarnessDefaults } from '@shared/settings'
+import { loadProjectLayout, saveProjectLayout } from '@shared/workspace-layout'
+import {
+  computeGlassCssVars,
+  getWallpaperPreset,
+  MAX_WALLPAPER_BYTES,
+  resolveThemeMode,
+} from '@shared/themes'
 import { TRUST_PRESETS, TRUST_PRESET_LABELS, type ToolPermissionRule, type TrustPreset } from '@shared/tool-policy'
 import { buildTurnNavEntries } from '@shared/turn-navigator'
 import { dequeueUiRequest, enqueueUiRequest, pruneUiRequestsForThread } from '@shared/ui-queue'
@@ -41,6 +52,7 @@ import {
   THINKING_LEVELS,
   type CliSessionSummary,
   type ContextUsageInfo,
+  type CustomWallpaperInfo,
   type ExtensionUiRequest,
   type GitStatusSummary,
   type HarnessId,
@@ -58,14 +70,20 @@ import {
   type WorkspaceFileEntry,
 } from '@shared/types'
 import brandIcon from './assets/brand-icon.png'
+import { AgentHubPanel } from './components/AgentHubPanel'
 import { AssistantMessage } from './components/AssistantMessage'
 import { BrowserPanel } from './components/BrowserPanel'
 import { CommandPalette, type PaletteEntry } from './components/CommandPalette'
+import { ConversationSearch } from './components/ConversationSearch'
+import { HomeDashboard } from './components/HomeDashboard'
 import { ComposerAutocomplete } from './components/ComposerAutocomplete'
 import { DiffPanel, WORKSPACE_TABS, type WorkspacePanelTab } from './components/DiffPanel'
 import { ExtensionUiCard } from './components/ExtensionUiCard'
 import { ForkTreeModal } from './components/ForkTreeModal'
 import { ProjectTrustModal } from './components/ProjectTrustModal'
+import { QuickChat } from './components/QuickChat'
+import { SessionManagerModal } from './components/SessionManagerModal'
+import { SessionTabs } from './components/SessionTabs'
 import { SettingsPage, SETTINGS_LINKS, settingsSectionLabel, type SettingsDestination } from './components/SettingsPage'
 import { ShortcutsModal } from './components/ShortcutsModal'
 import { Sidebar } from './components/Sidebar'
@@ -73,6 +91,7 @@ import { SplitThreadPane } from './components/SplitThreadPane'
 import { TerminalPanel } from './components/TerminalPanel'
 import { HerdrPanel } from './components/HerdrPanel'
 import { WorkbenchHeader } from './components/WorkbenchHeader'
+import { getConnectedHarnesses } from './workbench'
 
 const MAX_IMAGES_PER_PROMPT = 4
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -91,6 +110,20 @@ interface ComposerDraft {
 }
 
 const EMPTY_COMPOSER_DRAFT: ComposerDraft = { text: '', images: [] }
+const EMPTY_WALLPAPER: CustomWallpaperInfo = {
+  exists: false,
+  dataUrl: null,
+  fileName: null,
+  mimeType: null,
+  sizeBytes: 0,
+  updatedAt: null,
+}
+
+function usageCostLabel(totals: UsageReport['totals']): string {
+  if (totals.costTotal === null || totals.calls === 0 || totals.costCalls === 0) return '未提供'
+  const amount = `$${totals.costTotal.toFixed(totals.costTotal >= 1 ? 2 : 4)}`
+  return totals.costCalls < totals.calls ? `部分 ${amount}` : amount
+}
 
 function panelWidthLimit(viewportWidth: number) {
   return Math.max(MIN_PANEL_WIDTH, Math.min(680, viewportWidth - 650))
@@ -169,6 +202,26 @@ export function App() {
   const [catalogs, setCatalogs] = useState<Partial<Record<HarnessId, ModelCatalogResult>>>({})
   const [catalogLoading, setCatalogLoading] = useState<Partial<Record<HarnessId, boolean>>>({})
   const [appearance, setAppearance] = useState(DEFAULT_APPEARANCE)
+  const [homeOpen, setHomeOpen] = useState(true)
+  const [openThreadIds, setOpenThreadIds] = useState<string[]>([])
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [sidebarForceExpanded, setSidebarForceExpanded] = useState(false)
+  const [focusMode, setFocusMode] = useState(false)
+  const [splitRatio, setSplitRatio] = useState(0.5)
+  const [sidebarWidth, setSidebarWidth] = useState(260)
+  const [narrowViewport, setNarrowViewport] = useState(() => window.innerWidth < 1100)
+  const [showConversationSearch, setShowConversationSearch] = useState(false)
+  const [showSessionManager, setShowSessionManager] = useState(false)
+  const [showAgentHub, setShowAgentHub] = useState(false)
+  const [showQuickChat, setShowQuickChat] = useState(false)
+  const [subagentTranscript, setSubagentTranscript] = useState<{ role: string; description: string; prompt?: string; output: string } | null>(null)
+  const [usageSummary, setUsageSummary] = useState<UsageReport['totals'] | null>(null)
+  const [usageDays, setUsageDays] = useState(0)
+  const [toast, setToast] = useState<string | null>(null)
+  const [customWallpaper, setCustomWallpaper] = useState<CustomWallpaperInfo>(EMPTY_WALLPAPER)
+  const [systemPrefersLight, setSystemPrefersLight] = useState(
+    () => window.matchMedia?.('(prefers-color-scheme: light)').matches ?? false,
+  )
   const [conversation, setConversation] = useState(DEFAULT_CONVERSATION)
   const [defaultProjectTrust, setDefaultProjectTrust] = useState<TrustPreset>('approval')
   const [harnessDefaults, setHarnessDefaults] = useState<Partial<Record<HarnessId, HarnessDefaults>>>({})
@@ -230,6 +283,12 @@ export function App() {
   const sendMenuRef = useRef<HTMLDetailsElement>(null)
   const creatingDraftThreadRef = useRef(false)
   const panelDragRef = useRef<{ x: number; width: number } | null>(null)
+  const persistedAppearanceRef = useRef(DEFAULT_APPEARANCE)
+  const pendingAppearancePatchRef = useRef<Partial<AppearanceSettings>>({})
+  const appearanceSaveTimerRef = useRef<number | null>(null)
+  const layoutSkipSaveRef = useRef(true)
+  const customThemeVarKeys = useRef<string[]>([])
+  const toastTimerRef = useRef<number | null>(null)
 
   const updateComposerDraft = useCallback((threadId: string | null, update: (draft: ComposerDraft) => ComposerDraft) => {
     setComposerDrafts((drafts) => {
@@ -255,9 +314,21 @@ export function App() {
 
   const selectThread = useCallback((threadId: string) => {
     setActionError(null)
+    setHomeOpen(false)
+    setShowConversationSearch(false)
+    setOpenThreadIds((ids) => ids.includes(threadId) ? ids : [...ids, threadId].slice(-24))
     setActiveThreadId(threadId)
     void window.agentui.setActiveThread(threadId).catch(reportError)
   }, [reportError])
+
+  const pushToast = useCallback((text: string) => {
+    setToast(text)
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null)
+      toastTimerRef.current = null
+    }, 2400)
+  }, [])
 
   const activeThread = useMemo(
     () => threads.find((t) => t.id === activeThreadId) ?? null,
@@ -307,15 +378,6 @@ export function App() {
     () => projects.find((p) => p.id === (activeThread?.projectId ?? activeProjectId)) ?? null,
     [projects, activeThread, activeProjectId],
   )
-  const recentProjects = useMemo(() => {
-    const activity = new Map(projects.map((project) => [project.id, project.addedAt]))
-    for (const thread of threads) {
-      const last = activity.get(thread.projectId)
-      if (last !== undefined && thread.updatedAt > last) activity.set(thread.projectId, thread.updatedAt)
-    }
-    return [...projects].sort((a, b) => activity.get(b.id)! - activity.get(a.id)!).slice(0, 4)
-  }, [projects, threads])
-
   const effectiveHarness: HarnessId = activeThread?.harness ?? activeHarness
   const effectiveCwd = activeThread?.cwd ?? activeProject?.path ?? null
   const activeCatalog = catalogs[effectiveHarness]
@@ -354,7 +416,15 @@ export function App() {
     () => (activeTrigger?.kind === 'slash' ? filterSlashCommands(slashCommands, activeTrigger.query) : []),
     [slashCommands, activeTrigger],
   )
-  const activeAcCount = activeTrigger?.kind === 'file' ? fileSuggestions.length : filteredSlashCommands.length
+  const sessionSuggestions = useMemo(
+    () => (activeTrigger?.kind === 'session' ? filterSessionMentions(threads, activeTrigger.query, activeThreadId) : []),
+    [activeTrigger?.kind, activeTrigger?.query, threads, activeThreadId],
+  )
+  const activeAcCount = activeTrigger?.kind === 'file'
+    ? fileSuggestions.length
+    : activeTrigger?.kind === 'session'
+      ? sessionSuggestions.length
+      : filteredSlashCommands.length
 
   const refreshGit = useCallback(async (cwd?: string) => {
     const requestId = ++gitReqIdRef.current
@@ -438,20 +508,24 @@ export function App() {
 
   useEffect(() => {
     void (async () => {
-      const [state, hStatuses] = await Promise.all([
+      const [state, hStatuses, wallpaperInfo] = await Promise.all([
         window.agentui.getState(),
         window.agentui.discoverHarnesses(false),
+        window.agentui.getCustomWallpaper().catch(() => EMPTY_WALLPAPER),
       ])
       setProjects(state.projects)
       setThreads(state.threads)
       setCustomPaths(state.customBinaryPaths)
+      persistedAppearanceRef.current = state.appearance
       setAppearance(state.appearance)
+      setCustomWallpaper(wallpaperInfo)
       setConversation(state.conversation)
       setDefaultProjectTrust(state.defaultProjectTrust)
       setHarnessDefaults(state.harnessDefaults)
       setActiveHarness(state.activeHarness)
       setActiveProjectId(state.activeProjectId)
       setActiveThreadId(state.activeThreadId)
+      setHomeOpen(!state.activeThreadId)
       setHarnesses(hStatuses)
 
       const firstReady = HARNESS_IDS.find((id) => hStatuses[id]?.ready)
@@ -543,12 +617,17 @@ export function App() {
       setPendingUiQueue((prev) => (req.dismissed ? dequeueUiRequest(prev, req.id) : enqueueUiRequest(prev, req)))
     })
 
+    const unsubFocus = window.agentui.onFocusThread((threadId) => selectThread(threadId))
+    const unsubQuickChat = window.agentui.onQuickChat(() => setShowQuickChat(true))
+
     return () => {
       unsubEvent()
       unsubStatus()
       unsubUi()
+      unsubFocus()
+      unsubQuickChat()
     }
-  }, [activeThreadId, activeThread?.cwd, refreshGit])
+  }, [activeThreadId, activeThread?.cwd, refreshGit, selectThread])
 
   useEffect(() => {
     setShowDisconnectDetails(false)
@@ -695,6 +774,8 @@ export function App() {
       setActiveProjectId(proj.id)
       const created = await window.agentui.createThread({ projectId: proj.id, harness: activeHarness })
       setThreads((prev) => [created, ...prev])
+      setHomeOpen(false)
+      setOpenThreadIds((ids) => ids.includes(created.id) ? ids : [...ids, created.id].slice(-24))
       setActiveThreadId(created.id)
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err))
@@ -711,6 +792,8 @@ export function App() {
         worktreeBranch,
       })
       setThreads((prev) => [created, ...prev])
+      setHomeOpen(false)
+      setOpenThreadIds((ids) => ids.includes(created.id) ? ids : [...ids, created.id].slice(-24))
       setActiveThreadId(created.id)
       setActiveProjectId(projectId)
       setActiveHarness(harness)
@@ -799,8 +882,249 @@ export function App() {
     })
   }
 
+  const resolvedTheme = resolveThemeMode(appearance.theme, systemPrefersLight)
+  const hasCustomWallpaper =
+    appearance.wallpaperMode === 'custom' && customWallpaper.exists && Boolean(customWallpaper.dataUrl)
+  const hasActiveWallpaper = appearance.wallpaperMode === 'preset' || hasCustomWallpaper
+  const activeWallpaperGradient = useMemo(() => {
+    if (appearance.wallpaperMode !== 'preset') return undefined
+    const meta = getWallpaperPreset(appearance.wallpaperPreset)
+    return resolvedTheme === 'light' ? meta.lightGradient : meta.darkGradient
+  }, [appearance.wallpaperMode, appearance.wallpaperPreset, resolvedTheme])
+  const glassCssVars = useMemo(
+    () => computeGlassCssVars(appearance, hasActiveWallpaper),
+    [appearance, hasActiveWallpaper],
+  )
+
+  useEffect(() => {
+    const mq = window.matchMedia?.('(prefers-color-scheme: light)')
+    if (!mq) return
+    const onChange = (e: MediaQueryListEvent) => setSystemPrefersLight(e.matches)
+    setSystemPrefersLight(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+
+  useEffect(() => {
+    const root = document.documentElement
+    root.dataset.themeMode = resolvedTheme
+    root.dataset.density = appearance.density
+    root.dataset.uiFont = String(appearance.uiFontSize)
+    root.dataset.corners = appearance.cornerStyle
+    const custom = appearance.customThemes.find((theme) => theme.id === appearance.activeCustomThemeId) ?? null
+    const previous = customThemeVarKeys.current
+    if (!custom) {
+      root.dataset.themePreset = appearance.themePreset
+      for (const key of previous) root.style.removeProperty(key)
+      customThemeVarKeys.current = []
+      return
+    }
+    try {
+      const vars = deriveCustomThemeCssVars(custom, resolvedTheme)
+      root.dataset.themePreset = 'custom'
+      for (const key of previous) {
+        if (!(key in vars)) root.style.removeProperty(key)
+      }
+      for (const [key, value] of Object.entries(vars)) root.style.setProperty(key, value)
+      customThemeVarKeys.current = Object.keys(vars)
+    } catch {
+      root.dataset.themePreset = appearance.themePreset
+    }
+  }, [
+    resolvedTheme,
+    appearance.themePreset,
+    appearance.density,
+    appearance.uiFontSize,
+    appearance.cornerStyle,
+    appearance.customThemes,
+    appearance.activeCustomThemeId,
+  ])
+
+  useEffect(() => {
+    const onResize = () => {
+      const narrow = window.innerWidth < 1100
+      setNarrowViewport(narrow)
+      if (!narrow) setSidebarForceExpanded(false)
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  useEffect(() => {
+    if (!homeOpen) return
+    let cancelled = false
+    void window.agentui.getUsageReport().then((report) => {
+      if (cancelled) return
+      setUsageSummary(report.totals)
+      setUsageDays(report.byDay.length)
+    }).catch(() => {
+      if (!cancelled) {
+        setUsageSummary(null)
+        setUsageDays(0)
+      }
+    })
+    return () => { cancelled = true }
+  }, [homeOpen])
+
+  useEffect(() => {
+    const layout = loadProjectLayout(activeProjectId, window.localStorage)
+    layoutSkipSaveRef.current = true
+    const known = new Set(threads.map((thread) => thread.id))
+    const ids = layout.openThreadIds.filter((id) => known.size === 0 || known.has(id))
+    if (activeThreadId && (known.size === 0 || known.has(activeThreadId)) && !ids.includes(activeThreadId)) ids.push(activeThreadId)
+    setOpenThreadIds(ids)
+    setSidebarCollapsed(layout.sidebarCollapsed)
+    setFocusMode(layout.focusMode)
+    setSplitRatio(layout.splitRatio)
+    setSidebarWidth(layout.sidebarWidth)
+    setPanelWidth(layout.panelWidth)
+    setShowDiffPanel(layout.panelOpen)
+    setTerminalDocked(layout.terminalDocked)
+    if (WORKSPACE_TABS.some(([tab]) => tab === layout.panelTab)) setDiffPanelTab(layout.panelTab)
+  }, [activeProjectId])
+
+  useEffect(() => {
+    if (layoutSkipSaveRef.current) {
+      layoutSkipSaveRef.current = false
+      return
+    }
+    try {
+      saveProjectLayout(activeProjectId, {
+        sidebarWidth,
+        sidebarCollapsed,
+        focusMode,
+        splitRatio,
+        openThreadIds,
+        panelOpen: showDiffPanel,
+        panelWidth,
+        panelTab: diffPanelTab,
+        terminalDocked,
+      }, window.localStorage)
+    } catch { /* Layout preferences are optional. */ }
+  }, [
+    activeProjectId,
+    sidebarWidth,
+    sidebarCollapsed,
+    focusMode,
+    splitRatio,
+    openThreadIds,
+    showDiffPanel,
+    panelWidth,
+    diffPanelTab,
+    terminalDocked,
+  ])
+
+  const flushPendingAppearance = useCallback(async () => {
+    if (appearanceSaveTimerRef.current !== null) {
+      window.clearTimeout(appearanceSaveTimerRef.current)
+      appearanceSaveTimerRef.current = null
+    }
+    const patch = pendingAppearancePatchRef.current
+    if (Object.keys(patch).length === 0) return
+    pendingAppearancePatchRef.current = {}
+    const saved = await window.agentui.setAppearance(patch)
+    persistedAppearanceRef.current = saved
+    if (Object.keys(pendingAppearancePatchRef.current).length === 0) {
+      setAppearance(saved)
+    }
+  }, [])
+
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      if (appearanceSaveTimerRef.current !== null) {
+        window.clearTimeout(appearanceSaveTimerRef.current)
+        appearanceSaveTimerRef.current = null
+      }
+      const patch = pendingAppearancePatchRef.current
+      if (Object.keys(patch).length > 0) {
+        pendingAppearancePatchRef.current = {}
+        void window.agentui.setAppearance(patch).catch(() => undefined)
+      }
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      onBeforeUnload()
+    }
+  }, [])
+
+  function previewAppearance(patch: Partial<AppearanceSettings>) {
+    setAppearance((prev) => ({ ...prev, ...patch }))
+    pendingAppearancePatchRef.current = { ...pendingAppearancePatchRef.current, ...patch }
+    if (appearanceSaveTimerRef.current !== null) {
+      window.clearTimeout(appearanceSaveTimerRef.current)
+    }
+    appearanceSaveTimerRef.current = window.setTimeout(() => {
+      appearanceSaveTimerRef.current = null
+      void flushPendingAppearance().catch((err) => {
+        setAppearance(persistedAppearanceRef.current)
+        reportError(err)
+      })
+    }, 140)
+  }
+
   async function saveAppearance(patch: Partial<AppearanceSettings>) {
-    setAppearance(await window.agentui.setAppearance(patch))
+    if (appearanceSaveTimerRef.current !== null) {
+      window.clearTimeout(appearanceSaveTimerRef.current)
+      appearanceSaveTimerRef.current = null
+    }
+    const mergedPatch = { ...pendingAppearancePatchRef.current, ...patch }
+    pendingAppearancePatchRef.current = {}
+    setAppearance((prev) => ({ ...prev, ...mergedPatch }))
+    try {
+      const saved = await window.agentui.setAppearance(mergedPatch)
+      persistedAppearanceRef.current = saved
+      setAppearance({ ...saved, ...pendingAppearancePatchRef.current })
+    } catch (err) {
+      setAppearance(persistedAppearanceRef.current)
+      throw err
+    }
+  }
+
+  async function handlePickWallpaper() {
+    const picked = await window.agentui.pickCustomWallpaper()
+    if (!picked) return
+    setCustomWallpaper(picked)
+    if (appearance.wallpaperMode !== 'custom') {
+      await saveAppearance({ wallpaperMode: 'custom' })
+    }
+  }
+
+  async function handleUploadWallpaperFile(file: File) {
+    if (file.size > MAX_WALLPAPER_BYTES) {
+      throw new Error(`壁纸图片超过 ${Math.round(MAX_WALLPAPER_BYTES / (1024 * 1024))} MB 上限`)
+    }
+    const dataBase64 = await new Promise<string>((resolveData, rejectData) => {
+      const reader = new FileReader()
+      reader.onerror = () => rejectData(new Error('读取壁纸图片失败'))
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : ''
+        const comma = result.indexOf(',')
+        if (comma === -1) {
+          rejectData(new Error('无法解析壁纸图片数据'))
+          return
+        }
+        resolveData(result.slice(comma + 1))
+      }
+      reader.readAsDataURL(file)
+    })
+    const saved = await window.agentui.setCustomWallpaperData({
+      dataBase64,
+      mimeType: file.type || 'image/png',
+      fileName: file.name,
+    })
+    setCustomWallpaper(saved)
+    if (appearance.wallpaperMode !== 'custom') {
+      await saveAppearance({ wallpaperMode: 'custom' })
+    }
+  }
+
+  async function handleClearWallpaper() {
+    await window.agentui.clearCustomWallpaper()
+    setCustomWallpaper(EMPTY_WALLPAPER)
+    if (appearance.wallpaperMode === 'custom') {
+      await saveAppearance({ wallpaperMode: 'none' })
+    }
   }
 
   async function saveConversation(patch: Partial<ConversationSettings>) {
@@ -838,6 +1162,7 @@ export function App() {
   function startDraft(projectId = activeProject?.id ?? activeProjectId) {
     setActionError(null)
     setShowDisconnectDetails(false)
+    setHomeOpen(false)
     setActiveThreadId(null)
     setActiveProjectId(projectId)
     if (activeThread && activeHarness !== effectiveHarness) {
@@ -851,6 +1176,89 @@ export function App() {
     void window.agentui.setActiveThread(null).catch(reportError)
     void window.agentui.setActiveProject(projectId).catch(reportError)
     requestAnimationFrame(() => composerRef.current?.focus())
+  }
+
+  function openHome() {
+    setActionError(null)
+    setShowConversationSearch(false)
+    setHomeOpen(true)
+    setActiveThreadId(null)
+    void window.agentui.setActiveThread(null).catch(reportError)
+  }
+
+  function closeSessionTab(threadId: string) {
+    const ids = openThreadIds.filter((id) => id !== threadId)
+    setOpenThreadIds(ids)
+    if (splitThreadId === threadId) setSplitThreadId(null)
+    if (activeThreadId !== threadId) return
+    const index = openThreadIds.indexOf(threadId)
+    const neighbor = ids[Math.min(index, ids.length - 1)] ?? null
+    if (neighbor) selectThread(neighbor)
+    else openHome()
+  }
+
+  function cycleOpenSession(direction: 1 | -1) {
+    const ids = openThreadIds.filter((id) => threads.some((thread) => thread.id === id && !thread.archived))
+    if (!ids.length) {
+      openHome()
+      return
+    }
+    const index = activeThreadId ? ids.indexOf(activeThreadId) : -1
+    const next = ids[(index + direction + ids.length) % ids.length]
+    if (next) selectThread(next)
+  }
+
+  async function exportSession(threadId: string, format: SessionExportFormat = 'markdown') {
+    const thread = threads.find((item) => item.id === threadId)
+    if (!thread) return
+    const items = timelines[threadId] ?? await window.agentui.getThreadTimeline(threadId)
+    const projectName = projects.find((project) => project.id === thread.projectId)?.name ?? null
+    const text = exportTimeline({
+      title: thread.title,
+      harness: HARNESS_LABELS[thread.harness],
+      projectName,
+      items,
+    }, format)
+    const blob = new Blob([text], { type: format === 'html' ? 'text/html;charset=utf-8' : 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = sessionExportFileName(thread.title, format)
+    anchor.click()
+    URL.revokeObjectURL(url)
+    pushToast(format === 'html' ? '已导出 HTML' : '已导出 Markdown')
+  }
+
+  function startSidebarResize(event: React.PointerEvent<HTMLDivElement>) {
+    event.preventDefault()
+    const startX = event.clientX
+    const startWidth = sidebarWidth
+    const move = (ev: PointerEvent) => {
+      setSidebarWidth(Math.min(420, Math.max(200, startWidth + ev.clientX - startX)))
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+
+  function startSplitResize(event: React.PointerEvent<HTMLDivElement>) {
+    const parent = event.currentTarget.parentElement
+    if (!parent) return
+    event.preventDefault()
+    const rect = parent.getBoundingClientRect()
+    const move = (ev: PointerEvent) => {
+      if (rect.width <= 0) return
+      setSplitRatio(Math.min(0.7, Math.max(0.3, (ev.clientX - rect.left) / rect.width)))
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
   }
 
   async function saveProjectTrust(projectId: string, preset: TrustPreset) {
@@ -1098,6 +1506,8 @@ export function App() {
         })
         targetThread = created
         setThreads((prev) => [created, ...prev])
+        setHomeOpen(false)
+        setOpenThreadIds((ids) => ids.includes(created.id) ? ids : [...ids, created.id].slice(-24))
         setActiveThreadId(created.id)
       } catch (error) {
         reportError(error)
@@ -1110,6 +1520,12 @@ export function App() {
     const msg = promptText
     const imagesToSend = attachedImages
     const displayText = msg.trim() || (imagesToSend.length > 0 ? '请查看附带的图片' : '')
+    const messageForEngine = expandSessionMentions(displayText, (threadId) => {
+      if (threadId === targetThread!.id) return null
+      const mentioned = threads.find((thread) => thread.id === threadId)
+      if (!mentioned) return null
+      return { title: mentioned.title, excerpt: buildSessionExcerpt(timelines[threadId] ?? []) }
+    })
     updateComposerDraft(activeThreadId, () => EMPTY_COMPOSER_DRAFT)
     setComposerCursor(0)
     setAcDismissedKey(null)
@@ -1133,7 +1549,7 @@ export function App() {
     try {
       await window.agentui.sendPrompt({
         threadId: targetThread.id,
-        message: displayText,
+        message: messageForEngine,
         images: imagesToSend.length > 0 ? imagesToSend : undefined,
         streamingBehavior: behavior,
       })
@@ -1162,6 +1578,8 @@ export function App() {
         sessionPath: session.sessionPath,
       })
       setThreads((prev) => [created, ...prev])
+      setHomeOpen(false)
+      setOpenThreadIds((ids) => ids.includes(created.id) ? ids : [...ids, created.id].slice(-24))
       setActiveThreadId(created.id)
       setActiveProjectId(proj.id)
       const items = await window.agentui.getThreadTimeline(created.id)
@@ -1228,7 +1646,12 @@ export function App() {
       disconnectReason &&
       dismissedDisconnectAt[activeThread.id] !== disconnectMarker,
   )
-  const showStartup = !activeTimeline.length && !activePendingUi && !isStreaming && !showDisconnectBanner
+  const showStartup = !homeOpen && !activeTimeline.length && !activePendingUi && !isStreaming && !showDisconnectBanner
+  const rail = sidebarCollapsed || (narrowViewport && !sidebarForceExpanded)
+  const continueThread = [...threads].sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null
+  const enginesReady = HARNESS_IDS.some((id) => harnesses[id]?.ready)
+  const modelReady = Object.values(harnessDefaults).some((item) => Boolean(item?.model))
+    || Object.values(catalogs).some((catalog) => (catalog?.models.length ?? 0) > 0)
   const currentPanelWidth = Math.min(panelWidth, panelWidthLimitPx)
   const showTerminalAtRight = showDiffPanel && diffPanelTab === 'terminal' && !terminalDocked
   const hasDraft = Boolean(promptText.trim() || attachedImages.length)
@@ -1243,15 +1666,19 @@ export function App() {
       id: thread.id, label: thread.title, detail: `${projects.find((p) => p.id === thread.projectId)?.name ?? ''} · ${HARNESS_LABELS[thread.harness]}`,
       keywords: `${thread.cwd} ${thread.worktreeBranch ?? ''}`, group: '会话', run: () => selectThread(thread.id),
     })),
-    ...HARNESS_IDS.map((harness): PaletteEntry => ({
-      id: `engine-${harness}`, label: `切换到 ${HARNESS_LABELS[harness]}`, group: '引擎',
-      detail: harnesses[harness]?.ready ? '就绪' : '未就绪', run: () => void handleSwitchComposerHarness(harness),
+    ...getConnectedHarnesses(harnesses).map((status): PaletteEntry => ({
+      id: `engine-${status.id}`, label: `切换到 ${HARNESS_LABELS[status.id]}`, group: '引擎',
+      detail: status.version ?? '就绪', run: () => void handleSwitchComposerHarness(status.id),
     })),
     ...WORKSPACE_TABS.map(([tab, label]): PaletteEntry => ({
       id: tab, label: `打开${label}面板`, keywords: tab, group: '工作区', run: () => openWorkspaceTab(tab),
     })),
     { id: 'terminal-dock', label: '打开底部终端', keywords: 'terminal dock', group: '工作区', run: dockTerminal },
     { id: 'browser-window', label: '打开独立浏览器', keywords: 'browser web 浏览器 网页', group: '工作区', run: () => void openBrowserWindow() },
+    { id: 'home', label: '打开首页', keywords: '任务中心 dashboard', group: '工作区', run: () => openHome() },
+    { id: 'sessions', label: '会话管理', keywords: '置顶 归档 标签 导出', group: '会话', run: () => setShowSessionManager(true) },
+    { id: 'search-thread', label: '搜索当前会话', keywords: 'ctrl f', group: '会话', run: () => { if (activeThread) setShowConversationSearch(true) } },
+    { id: 'focus-mode', label: focusMode ? '退出专注模式' : '进入专注模式', keywords: '隐藏侧栏', group: '工作区', run: () => setFocusMode((value) => !value) },
     { id: 'new-draft', label: '新建会话', group: '会话', run: () => startDraft() },
     { id: 'add-project', label: '添加项目', group: '工作区', run: () => void handleAddProject() },
     ...settingsEntries,
@@ -1268,6 +1695,22 @@ export function App() {
     if (action === 'escape') {
       if (targetEl?.classList?.contains('inline-rename-input')) return
       if (showPalette) return
+      if (showConversationSearch || showSessionManager) return
+      if (showQuickChat) {
+        e.preventDefault()
+        setShowQuickChat(false)
+        return
+      }
+      if (subagentTranscript) {
+        e.preventDefault()
+        setSubagentTranscript(null)
+        return
+      }
+      if (showAgentHub) {
+        e.preventDefault()
+        setShowAgentHub(false)
+        return
+      }
       if (previewImage) {
         e.preventDefault()
         setPreviewImage(null)
@@ -1305,6 +1748,28 @@ export function App() {
         e.preventDefault()
         stopCurrentTurn()
       }
+      return
+    }
+
+    if (action === 'search-conversation') {
+      if (showSettings || showPalette || showSessionManager || homeOpen || !activeThread) return
+      e.preventDefault()
+      setShowConversationSearch(true)
+      return
+    }
+    if (action === 'next-session' || action === 'previous-session') {
+      e.preventDefault()
+      cycleOpenSession(action === 'next-session' ? 1 : -1)
+      return
+    }
+    if (action === 'open-sessions') {
+      e.preventDefault()
+      setShowSessionManager(true)
+      return
+    }
+    if (action === 'quick-chat') {
+      e.preventDefault()
+      setShowQuickChat(true)
       return
     }
 
@@ -1359,8 +1824,10 @@ export function App() {
 
   function renderTimelineItem(item: TimelineItem) {
     if (item.role === 'user') {
+      const turnNumber = activeTimeline.filter((entry) => entry.role === 'user' && entry.timestamp <= item.timestamp).length
       return (
         <div className="msg-user-wrap">
+          <div className="turn-rule" aria-hidden="true"><span>第 {turnNumber} 轮</span></div>
           <div className="msg-user">
             {item.images && item.images.length > 0 && (
               <div className="msg-user-images">
@@ -1371,6 +1838,9 @@ export function App() {
             )}
             {item.text}
           </div>
+          <time className="msg-time" dateTime={new Date(item.timestamp).toISOString()}>
+            {new Date(item.timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
+          </time>
           <div className="msg-user-actions">
             <button
               type="button"
@@ -1413,6 +1883,21 @@ export function App() {
     return (
       <AssistantMessage
         item={item}
+        engineLabel={activeThread ? HARNESS_LABELS[activeThread.harness] : null}
+        onOpenSubagent={(info, output) => setSubagentTranscript({
+          role: info.role,
+          description: info.description,
+          prompt: info.prompt,
+          output,
+        })}
+        onCopy={() => {
+          const text = item.parts.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n').trim()
+          if (!text || !navigator.clipboard?.writeText) {
+            pushToast('没有可复制的回复')
+            return
+          }
+          void navigator.clipboard.writeText(text).then(() => pushToast('已复制助手回复')).catch(() => pushToast('复制失败'))
+        }}
         codeFontSize={appearance.codeFontSize}
         collapseToolGroups={conversation.collapseToolGroups}
         cwd={activeThread?.cwd ?? effectiveCwd}
@@ -1421,10 +1906,41 @@ export function App() {
   }
 
   return (
-    <div className="app-shell" data-reduce-motion={appearance.reduceMotion || undefined}
-      style={{ '--conversation-width': CONVERSATION_WIDTHS[appearance.conversationWidth], '--code-font-size': `${appearance.codeFontSize}px` } as CSSProperties}>
+    <div
+      className="app-shell"
+      data-reduce-motion={appearance.reduceMotion || undefined}
+      data-wallpaper-active={hasActiveWallpaper ? 'true' : undefined}
+      data-focus={focusMode ? 'true' : undefined}
+      data-density={appearance.density}
+      style={{
+        ...glassCssVars,
+        '--conversation-width': CONVERSATION_WIDTHS[appearance.conversationWidth],
+        '--code-font-size': `${appearance.codeFontSize}px`,
+        '--sidebar-width': rail ? '72px' : `${sidebarWidth}px`,
+      } as CSSProperties}
+    >
+      {hasActiveWallpaper && (
+        <div className="wallpaper-backdrop" aria-hidden="true">
+          {hasCustomWallpaper && customWallpaper.dataUrl ? (
+            <img
+              src={customWallpaper.dataUrl}
+              alt=""
+              className={`wallpaper-media ${appearance.wallpaperFit === 'contain' ? 'is-contain' : 'is-cover'}`}
+            />
+          ) : (
+            <div
+              className="wallpaper-media wallpaper-gradient"
+              style={activeWallpaperGradient ? { background: activeWallpaperGradient } : undefined}
+            />
+          )}
+          <div className="wallpaper-veil" />
+        </div>
+      )}
       <WorkbenchHeader
-        thread={activeThread} harness={effectiveHarness} ready={harnesses[effectiveHarness]?.ready ?? false}
+        thread={activeThread}
+        projectName={activeProject?.name ?? null}
+        branchName={gitStatus?.branch ?? null}
+        harness={effectiveHarness} ready={harnesses[effectiveHarness]?.ready ?? false}
         cwd={effectiveCwd} context={currentCtxUsage} statusText={currentStatusText}
         activeTool={showDiffPanel ? diffPanelTab : null} terminalDocked={terminalDocked}
         linkedPr={linkedPr}
@@ -1443,7 +1959,8 @@ export function App() {
         onCloseSettings={showSettings ? closeSettings : undefined}
         onFork={() => void openForkModal('tree')}
         onCompact={() => {
-          if (activeThread) void window.agentui.compactThread(activeThread.id).catch(reportError)
+          if (!activeThread) return
+          void window.agentui.compactThread(activeThread.id).then(() => pushToast('已请求压缩上下文')).catch(reportError)
         }}
       />
       <div className="workspace-body" hidden={showSettings}>
@@ -1461,6 +1978,7 @@ export function App() {
           onRefreshHarnesses={() => void refreshHarnessSettings().catch(reportError)}
           onOpenShortcuts={() => setShowShortcuts(true)}
           onOpenSettings={() => openSettings()}
+          onOpenEngineSettings={() => openSettings({ section: 'engines' })}
           onOpenPalette={() => setShowPalette(true)}
           onStartDraft={() => startDraft()}
           onAddProject={() => void handleAddProject()}
@@ -1505,13 +2023,60 @@ export function App() {
           }
           onResumeCliSession={(s) => void handleResumeCliSession(s)}
           onRefreshCliSessions={() => void window.agentui.listCliSessions().then(setCliSessions)}
+          rail={rail}
+          activeBranch={gitStatus?.branch ?? null}
+          focusMode={focusMode}
+          onToggleRail={() => {
+            if (rail) {
+              setSidebarCollapsed(false)
+              if (narrowViewport) setSidebarForceExpanded(true)
+              return
+            }
+            setSidebarCollapsed(true)
+            setSidebarForceExpanded(false)
+          }}
+          onOpenSessionManager={() => setShowSessionManager(true)}
+          onOpenAgentHub={() => setShowAgentHub(true)}
+          onToggleFocus={() => setFocusMode((value) => !value)}
         />
+        {!rail && !focusMode && (
+          <div className="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="调整侧栏宽度" onPointerDown={startSidebarResize} />
+        )}
 
         <div
           className={`work-area${showDiffPanel ? ' panel-open' : ''}${terminalDocked ? ' has-terminal-dock' : ''}${panelResizing ? ' is-resizing' : ''}`}
           style={{ '--panel-width': `${currentPanelWidth}px` } as CSSProperties}
         >
-          <main className={`main-pane${splitThread ? ' is-split' : ''}`}>
+          <main className="main-pane">
+            <SessionTabs
+              threads={threads}
+              openThreadIds={openThreadIds}
+              activeThreadId={homeOpen ? null : activeThreadId}
+              homeActive={homeOpen}
+              onOpenHome={openHome}
+              onSelect={selectThread}
+              onClose={closeSessionTab}
+              onNew={() => startDraft()}
+              onOpenInSplit={(threadId) => {
+                setHomeOpen(false)
+                openInSplit(threadId)
+              }}
+              onReorder={setOpenThreadIds}
+            />
+            {showConversationSearch && activeThread && !homeOpen && (
+              <ConversationSearch
+                items={activeTimeline}
+                onJump={jumpToTimelineIndex}
+                onClose={() => setShowConversationSearch(false)}
+              />
+            )}
+            <div
+              className={`main-pane-body${splitThread && !homeOpen ? ' is-split' : ''}`}
+              style={{
+                '--split-primary': `${Math.round(splitRatio * 100)}%`,
+                '--split-secondary': `${Math.round((1 - splitRatio) * 100)}%`,
+              } as CSSProperties}
+            >
             <div className="main-pane-primary">
             {showDisconnectBanner && activeThread && disconnectReason && (
               <section className={`disconnect-banner${activeThread.status === 'error' ? ' is-error' : ''}`} aria-label="连接状态">
@@ -1545,12 +2110,43 @@ export function App() {
                 </div>}
               </section>
             )}
-            <div className={`conversation-body${showStartup ? ' startup-view' : ''}`}>
+            {homeOpen ? (
+              <>
               {actionError && <div className="action-error msg-notice error" role="alert">{actionError}</div>}
-              {showStartup && <div className="startup-heading">
+              <HomeDashboard
+                projects={projects}
+                threads={threads.filter((thread) => !thread.archived)}
+                activeProjectId={activeProject?.id ?? null}
+                pendingUiQueue={pendingUiQueue}
+                gitStatus={gitStatus}
+                continueThread={continueThread ? { id: continueThread.id, title: continueThread.title } : null}
+                usageSummary={usageSummary ? {
+                  totalTokens: usageSummary.totalTokens,
+                  costLabel: usageCostLabel(usageSummary),
+                  activeDays: usageDays,
+                } : null}
+                linkedPr={linkedPr}
+                onboarding={{ enginesReady, modelReady, hasProject: projects.length > 0, hasThread: threads.length > 0 }}
+                onOpenProject={(projectId) => {
+                  setActiveProjectId(projectId)
+                  void window.agentui.setActiveProject(projectId).catch(reportError)
+                }}
+                onNewThread={(projectId, harness) => void handleNewThread(projectId, harness)}
+                onOpenThread={selectThread}
+                onAddProject={() => void handleAddProject()}
+                onOpenSettings={() => openSettings()}
+                onOpenPalette={() => setShowPalette(true)}
+              />
+              </>
+            ) : null}
+            {!homeOpen && <div className={`conversation-body${showStartup ? ' startup-view' : ''}`}>
+              {actionError && <div className="action-error msg-notice error" role="alert">{actionError}</div>}
+              {showStartup && <div className="startup-heading is-compact">
                 <img src={brandIcon} alt="" />
                 <h1>今天要做些什么？</h1>
                 {activeProject && <span className="startup-project"><FolderGit2 size={14} />{activeProject.name}</span>}
+                <p>直接输入任务，或回到首页查看进行中的工作。</p>
+                <button type="button" className="btn-small startup-home-link" onClick={openHome}>打开首页</button>
               </div>}
               {!showStartup && (
                 <div className="timeline-scroll" ref={timelineScrollRef} onScroll={(event) => {
@@ -1629,6 +2225,7 @@ export function App() {
                     query={activeTrigger.query}
                     files={fileSuggestions}
                     commands={filteredSlashCommands}
+                    sessions={sessionSuggestions}
                     selectedIndex={acSelectedIndex}
                     loading={fileSuggestionsLoading}
                     onHoverIndex={setAcSelectedIndex}
@@ -1636,6 +2233,7 @@ export function App() {
                     onSelectCommand={(cmd) => {
                       applyComposerAutocomplete(`/${cmd.name}`)
                     }}
+                    onSelectSession={(session) => applyComposerAutocomplete(formatSessionMention(session.id))}
                   />
                 )}
 
@@ -1756,6 +2354,12 @@ export function App() {
                             if (entry) applyComposerAutocomplete(`@${entry.path}`)
                             return
                           }
+                          if (activeTrigger.kind === 'session') {
+                            e.preventDefault()
+                            const session = sessionSuggestions[safeIdx]
+                            if (session) applyComposerAutocomplete(formatSessionMention(session.id))
+                            return
+                          }
                           const cmd = filteredSlashCommands[safeIdx]
                           const exactParameterlessEnter =
                             e.key === 'Enter' &&
@@ -1860,23 +2464,12 @@ export function App() {
                   </div>
                 </div>
               </div>
-              {showStartup && <section className="recent-projects" aria-label="最近项目">
-                <div className="recent-heading">
-                  {recentProjects.length > 0 && <h2>最近项目</h2>}
-                  {recentProjects.length === 0 && <button type="button" className="btn-small" onClick={() => void handleAddProject()}><FolderPlus size={14} /> 添加项目</button>}
-                </div>
-                {recentProjects.length > 0 && <div className="recent-project-list">
-                  {recentProjects.map((project) => (
-                    <button type="button" key={project.id} className="recent-project" title={project.path}
-                      aria-pressed={activeProject?.id === project.id} onClick={() => startDraft(project.id)}>
-                      <FolderGit2 size={15} /><span>{project.name}</span><ChevronRight size={13} />
-                    </button>
-                  ))}
-                </div>}
-              </section>}
+            </div>}
             </div>
-            </div>
-            {splitThread && (
+            {!homeOpen && splitThread && (
+              <div className="split-resize-handle" role="separator" aria-orientation="vertical" aria-label="调整分屏宽度" onPointerDown={startSplitResize} />
+            )}
+            {!homeOpen && splitThread && (
               <SplitThreadPane
                 thread={splitThread}
                 allThreads={threads}
@@ -1933,6 +2526,7 @@ export function App() {
                 }}
               />
             )}
+            </div>
           </main>
 
           <div className="workspace-side" id="workspace-panel" inert={!showDiffPanel} aria-hidden={!showDiffPanel}>
@@ -2055,14 +2649,20 @@ export function App() {
       )}
 
       {showSettings && (
-        <SettingsPage destination={settingsDestination} appearance={appearance} activeHarness={effectiveHarness}
+        <SettingsPage destination={settingsDestination} appearance={appearance} resolvedTheme={resolvedTheme}
+          customWallpaper={customWallpaper} activeHarness={effectiveHarness}
           conversation={conversation} projects={projects} activeProjectId={activeProject?.id ?? null} defaultProjectTrust={defaultProjectTrust}
           harnesses={harnesses} customPaths={customPaths} defaults={harnessDefaults} catalogs={catalogs} catalogLoading={catalogLoading}
           sessionCommands={slashCommands.map((cmd) => cmd.name)}
           sessionEngine={activeThread?.harness ?? activeHarness}
           onInsertToComposer={insertToComposer} onOpenBrowserWindow={openBrowserWindow}
           onNavigate={setSettingsDestination} onSavePath={saveEnginePath} onRefreshHarnesses={refreshHarnessSettings}
-          onRefreshCatalog={(id) => loadModelCatalog(id, true)} onSaveDefaults={saveHarnessDefaults} onSaveAppearance={saveAppearance}
+          onRefreshCatalog={(id) => loadModelCatalog(id, true)} onSaveDefaults={saveHarnessDefaults}
+          onPreviewAppearance={previewAppearance} onSaveAppearance={saveAppearance}
+          onPickWallpaper={handlePickWallpaper} onUploadWallpaperFile={handleUploadWallpaperFile}
+          onClearWallpaper={handleClearWallpaper}
+          focusMode={focusMode}
+          onToggleFocusMode={() => setFocusMode((value) => !value)}
           onSaveConversation={saveConversation} onSaveProjectTrust={saveProjectTrust}
           onSaveProjectRules={saveProjectRules} onSaveDefaultProjectTrust={saveDefaultProjectTrust} />
       )}
@@ -2114,6 +2714,84 @@ export function App() {
           />
         </div>
       )}
+
+      {showSessionManager && (
+        <SessionManagerModal
+          threads={threads}
+          projects={projects}
+          activeThreadId={activeThreadId}
+          onOpen={(threadId) => {
+            selectThread(threadId)
+            setShowSessionManager(false)
+          }}
+          onUpdateMeta={async (threadId, patch) => {
+            const updated = await window.agentui.updateThreadMeta(threadId, patch)
+            setThreads((prev) => prev.map((thread) => thread.id === updated.id ? updated : thread))
+          }}
+          onDelete={async (threadId) => {
+            await window.agentui.deleteThread(threadId)
+            setThreads((prev) => prev.filter((thread) => thread.id !== threadId))
+            setOpenThreadIds((ids) => ids.filter((id) => id !== threadId))
+            updateComposerDraft(threadId, () => EMPTY_COMPOSER_DRAFT)
+            setPendingUiQueue((prev) => pruneUiRequestsForThread(prev, threadId))
+            if (activeThreadId === threadId) openHome()
+            if (splitThreadId === threadId) setSplitThreadId(null)
+          }}
+          onExport={(threadId, format) => exportSession(threadId, format)}
+          onClose={() => setShowSessionManager(false)}
+        />
+      )}
+      {showAgentHub && (
+        <AgentHubPanel
+          snapshot={activeThread ? buildAgentHub(activeThread, activeTimeline, contextUsages[activeThread.id]?.tokens ?? null) : null}
+          onOpenChild={(child: AgentHubChild) => setSubagentTranscript({
+            role: child.role,
+            description: child.description,
+            prompt: child.prompt,
+            output: child.output,
+          })}
+          onClose={() => setShowAgentHub(false)}
+        />
+      )}
+      {subagentTranscript && (
+        <div className="modal-backdrop" onClick={() => setSubagentTranscript(null)}>
+          <section className="transcript-dialog" role="dialog" aria-label="子 Agent 记录" onClick={(event) => event.stopPropagation()}>
+            <header className="agent-hub-header">
+              <div>
+                <h2>{subagentTranscript.role}</h2>
+                <p>{subagentTranscript.description}</p>
+              </div>
+              <button type="button" className="icon-btn" aria-label="关闭记录" onClick={() => setSubagentTranscript(null)}>关闭</button>
+            </header>
+            {subagentTranscript.prompt && <pre>{subagentTranscript.prompt}</pre>}
+            <pre>{subagentTranscript.output || '还没有返回内容'}</pre>
+          </section>
+        </div>
+      )}
+      {showQuickChat && (
+        <QuickChat
+          projectName={activeProject?.name ?? projects[0]?.name ?? null}
+          onClose={() => setShowQuickChat(false)}
+          onSend={async (text) => {
+            const project = activeProject ?? projects[0]
+            if (!project) throw new Error('请先添加一个项目')
+            const created = await window.agentui.createThread({
+              projectId: project.id,
+              harness: project.defaultHarness,
+              title: text.slice(0, 40),
+            })
+            setThreads((prev) => [created, ...prev])
+            setOpenThreadIds((ids) => ids.includes(created.id) ? ids : [...ids, created.id].slice(-24))
+            setTimelines((prev) => ({
+              ...prev,
+              [created.id]: [{ id: `quick-${Date.now()}`, role: 'user', text, timestamp: Date.now() }],
+            }))
+            await window.agentui.sendPrompt({ threadId: created.id, message: text })
+            pushToast('Quick Chat 已在后台开始')
+          }}
+        />
+      )}
+      {toast && <div className="app-toast" role="status">{toast}</div>}
     </div>
   )
 }

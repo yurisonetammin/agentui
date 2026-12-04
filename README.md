@@ -8,6 +8,24 @@
 
 ---
 
+## 0.3.0 更新亮点
+
+- **首页与任务中心**汇总最近项目和会话、待审批请求、运行中的任务、Git 变更、关联 PR 与用量。侧栏顶部可在已连接的引擎之间切换。
+- **会话标签与布局记忆**支持拖动排序、关闭和分屏。每个项目单独记住打开的会话、侧栏宽度、分屏比例和工具面板状态。
+- **会话管理与协作**支持置顶、归档、打标签、导出 Markdown 或 HTML，以及搜索当前会话。Quick Chat 可在后台发起任务，`@session` 可引用其他会话的近期对话，Agent Hub 可查看当前会话的主 Agent 与子 Agent 状态。
+- **外观与布局**提供 8 套深浅配色、6 种渐变背景、自定义壁纸和毛玻璃调节。主题编辑器支持实时预览和 JSON 导入导出，也可调整界面字号、信息密度、圆角和专注模式。
+
+## Windows x64 安装
+
+| 产物 | 使用方式 |
+| :--- | :--- |
+| `AgentUI-Setup-0.3.0-x64.exe` | 运行 NSIS 安装向导，可选择安装目录并创建桌面与开始菜单快捷方式，支持卸载 |
+| `AgentUI-Portable-0.3.0-x64.exe` | 双击运行，无需安装 |
+
+首次启动后添加项目目录，再在「设置 → 引擎与模型」检测已安装的 CLI 或指定其路径。
+
+---
+
 ## AgentUI 能做什么？
 
 ### 1. 七大编码 Agent 统一控制面与并发工作台
@@ -76,6 +94,10 @@
 | `Ctrl+K` | 打开命令面板（快速跳转设置、会话切换、**会话全文检索**） |
 | `Ctrl+N` | 新建空白对话草稿 |
 | `Ctrl+L` | 聚焦指令输入框 |
+| `Ctrl+F` | 搜索当前会话 |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 切换到下一个或上一个会话标签 |
+| `Ctrl+Shift+M` | 打开会话管理 |
+| `Ctrl+Shift+Space` | 打开 Quick Chat |
 | `Ctrl+Shift+D` | 切换右侧变更（Git Diff）面板 |
 | `Ctrl+Shift+E` | 打开工作区文件树（CodeMirror 6 编辑器） |
 | `Ctrl+Shift+T` | 打开内嵌终端 |
@@ -107,7 +129,7 @@ npm test                       # 运行 Vitest 单元测试套件
 npm run build                  # 构建生产产物至 out/
 npm run test:e2e               # 运行 Playwright Electron 端到端回归测试
 npm run dist:win               # 构建并打包 Windows NSIS 安装包与绿色便携包至 release/
-npm run version:set -- 0.2.0   # 同步更新版本号（支持 semver / patch / minor / major / --print）
+npm run version:set -- 0.3.0   # 同步更新版本号（支持 semver / patch / minor / major / --print）
 ```
 
 ### Windows 环境与验证提示
@@ -117,13 +139,10 @@ npm run version:set -- 0.2.0   # 同步更新版本号（支持 semver / patch /
   $env:ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/"
   npm install
   ```
-- **打包产物**：运行 `npm run dist:win` 后会在 `release/` 生成：
-  - `AgentUI-Setup-<version>-x64.exe`（NSIS 向导安装版，支持自定义目录、桌面/开始菜单快捷方式与卸载）
-  - `AgentUI-Portable-<version>-x64.exe`（免安装绿色便携版）
-  - `win-unpacked/AgentUI.exe`（可直接用于自动化验收）
-- **验证打包后的可执行文件**：
+- 默认输出目录为 `release/`。以下命令将 `0.3.0` 的两种分发包与 `win-unpacked/AgentUI.exe` 输出到 `release/v0.3.0/`，并对解包版运行端到端测试。
   ```powershell
-  $env:AGENTUI_E2E_EXECUTABLE="release\win-unpacked\AgentUI.exe"
+  npm run dist:win -- --publish never --config.directories.output=release/v0.3.0
+  $env:AGENTUI_E2E_EXECUTABLE=(Resolve-Path 'release/v0.3.0/win-unpacked/AgentUI.exe').Path
   npm run test:e2e
   ```
 - **状态隔离**：自动化测试或临时试跑可设置 `AGENTUI_STATE_PATH` 指向临时路径，避免影响默认的 `~/.agentui/state.json`、`schedules.json` 与 `session-index.json`。

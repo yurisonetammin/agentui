@@ -13,6 +13,11 @@ export type GlobalShortcutAction =
   | 'switch-prime'
   | 'toggle-settings'
   | 'toggle-shortcuts'
+  | 'search-conversation'
+  | 'next-session'
+  | 'previous-session'
+  | 'open-sessions'
+  | 'quick-chat'
   | 'escape'
 
 export interface ShortcutKeyEventLike {
@@ -39,6 +44,12 @@ export const SHORTCUT_HINTS: readonly ShortcutHint[] = [
   { scope: 'global', keys: ['Ctrl', 'Shift', 'W'], description: '打开右侧 Worktree 管理面板' },
   { scope: 'global', keys: ['Ctrl', 'Shift', 'E'], description: '打开右侧工作区文件树与只读预览' },
   { scope: 'global', keys: ['Ctrl', 'Shift', 'T'], description: '打开内嵌终端' },
+  { scope: 'global', keys: ['Ctrl', 'F'], description: '在当前会话内搜索消息' },
+  { scope: 'global', keys: ['Ctrl', 'Tab'], description: '切换到下一个打开的会话' },
+  { scope: 'global', keys: ['Ctrl', 'Shift', 'Tab'], description: '切换到上一个打开的会话' },
+  { scope: 'global', keys: ['Ctrl', 'Shift', 'M'], description: '打开会话管理（置顶、归档、标签与导出）' },
+  { scope: 'global', keys: ['Ctrl', 'Shift', 'Space'], description: '打开 Quick Chat，在后台发起任务且不切换当前会话' },
+  { scope: 'composer', keys: ['@session'], description: '引用另一个会话的近期对话' },
   { scope: 'global', keys: ['Ctrl', ','], description: '打开 / 关闭设置' },
   { scope: 'global', keys: ['Ctrl', '/'], description: '打开 / 关闭快捷键速查面板' },
   { scope: 'global', keys: ['Esc'], description: '关闭当前弹窗；流式输出中则中止当前生成' },
@@ -78,13 +89,18 @@ export function matchGlobalShortcut(ev: ShortcutKeyEventLike): GlobalShortcutAct
   if (!primary) return null
 
   if (ev.shiftKey) {
+    if (key === 'tab') return 'previous-session'
     if (key === 'd') return 'toggle-diff'
     if (key === 'w') return 'open-worktrees'
     if (key === 'e') return 'open-files'
     if (key === 't') return 'open-terminal'
+    if (key === 'm') return 'open-sessions'
+    if (key === ' ') return 'quick-chat'
     return null
   }
 
+  if (key === 'tab') return 'next-session'
+  if (key === 'f') return 'search-conversation'
   if (key === 'n') return 'new-thread'
   if (key === 'k') return 'open-palette'
   if (key === 'l') return 'focus-composer'

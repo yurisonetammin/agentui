@@ -1,7 +1,8 @@
+import { parseSessionMentionQuery } from './session-mention'
 import { THINKING_LEVELS, type SlashCommandDescriptor, type ThinkingLevel } from './types'
 
 export interface ComposerTrigger {
-  kind: 'file' | 'slash'
+  kind: 'file' | 'slash' | 'session'
   query: string
   start: number
   end: number
@@ -77,11 +78,15 @@ export function detectComposerTrigger(text: string, cursorPos: number): Composer
     }
   }
 
-  // @file mention (must be at start of string or preceded by whitespace, avoiding emails like a@b.com)
+  // @file or @session mention (must be at start or preceded by whitespace, avoiding emails)
   const atMatch = before.match(/(^|[\s([{"'])@([^\s@]*)$/)
   if (atMatch) {
     const query = atMatch[2]
     const start = clamped - query.length - 1
+    const sessionQuery = parseSessionMentionQuery(query)
+    if (sessionQuery !== null) {
+      return { kind: 'session', query: sessionQuery, start, end: clamped }
+    }
     return {
       kind: 'file',
       query,

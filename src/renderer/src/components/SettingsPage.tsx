@@ -27,12 +27,13 @@ import {
   type ExtensionEngine,
 } from '@shared/extensions'
 import {
-  CODE_FONT_SIZES, DEFAULT_APPEARANCE, DEFAULT_HARNESS_SETTINGS, THINKING_LABELS,
   type AppearanceSettings, type ConversationSettings, type HarnessDefaults,
 } from '@shared/settings'
 import type { ToolPermissionRule, TrustPreset } from '@shared/tool-policy'
-import { HARNESS_IDS, HARNESS_LABELS, THINKING_LEVELS, type HarnessId, type HarnessStatus, type ModelCatalogResult, type ProjectEntry, type ThinkingLevel } from '@shared/types'
-import { errorText, Segments, SettingsRow } from './SettingsControls'
+import { HARNESS_IDS, HARNESS_LABELS, THINKING_LEVELS, type CustomWallpaperInfo, type HarnessId, type HarnessStatus, type ModelCatalogResult, type ProjectEntry, type ThinkingLevel } from '@shared/types'
+import { DEFAULT_HARNESS_SETTINGS, THINKING_LABELS } from '@shared/settings'
+import { errorText } from './SettingsControls'
+import { SettingsAppearancePage } from './SettingsAppearancePage'
 import { ConversationPage, DiagnosticsPage, ProjectPermissionsPage } from './SettingsWorkflowPages'
 import { BrowserSettingsPage, HerdrSettingsPage, McpSettingsPage, PluginsSettingsPage, SkillsSettingsPage, UsageSettingsPage } from './SettingsExtensionsPages'
 import { SchedulesSettingsPage } from './SettingsSchedulesPage'
@@ -97,8 +98,16 @@ export const SETTINGS_LINKS: Array<SettingsDestination & { label: string; keywor
     label: `${HARNESS_LABELS[harness]} 默认模型`, keywords: 'Thinking 推理',
   })),
   { section: 'appearance', label: '外观与布局' },
-  { section: 'appearance', anchor: 'appearance-theme', label: '主题', keywords: '深色 浅色 系统' },
+  { section: 'appearance', anchor: 'appearance-theme', label: '外观模式', keywords: '深色 浅色 系统 主题' },
+  { section: 'appearance', anchor: 'appearance-preset', label: '预设配色主题包', keywords: 'catppuccin tokyo night dracula nord codex rose pine oled 配色 主题包' },
+  { section: 'appearance', anchor: 'appearance-wallpaper', label: '背景壁纸与渐变', keywords: '壁纸 渐变 图片 背景 自定义' },
+  { section: 'appearance', anchor: 'appearance-glass', label: '毛玻璃与透明度', keywords: '毛玻璃 透明度 模糊 暗幕 遮罩 glass blur opacity' },
   { section: 'appearance', anchor: 'appearance-width', label: '对话列宽', keywords: '宽度 满宽' },
+  { section: 'appearance', anchor: 'appearance-ui-font', label: '界面字号', keywords: '字体 字号 14px' },
+  { section: 'appearance', anchor: 'appearance-density', label: '界面密度', keywords: '紧凑 舒适 density' },
+  { section: 'appearance', anchor: 'appearance-corners', label: '圆角', keywords: '直角 柔和' },
+  { section: 'appearance', anchor: 'appearance-focus', label: '专注模式', keywords: '隐藏侧栏 focus' },
+  { section: 'appearance', anchor: 'theme-editor-title', label: '自定义主题', keywords: '种子色 导入 导出 json' },
   { section: 'appearance', anchor: 'appearance-font', label: '代码字号', keywords: '字体 font' },
   { section: 'appearance', anchor: 'appearance-motion', label: '减少动效', keywords: '动画 motion' },
   { section: 'appearance', anchor: 'appearance-terminal', label: '默认终端位置', keywords: '停靠 底部 terminal' },
@@ -121,6 +130,8 @@ interface Props {
   destination: SettingsDestination
   activeHarness: HarnessId
   appearance: AppearanceSettings
+  resolvedTheme: 'light' | 'dark'
+  customWallpaper: CustomWallpaperInfo
   conversation: ConversationSettings
   projects: ProjectEntry[]
   activeProjectId: string | null
@@ -141,59 +152,19 @@ interface Props {
   onRefreshHarnesses: () => Promise<void>
   onRefreshCatalog: (id: HarnessId) => Promise<void>
   onSaveDefaults: (id: HarnessId, settings: HarnessDefaults) => Promise<void>
+  onPreviewAppearance: (patch: Partial<AppearanceSettings>) => void
   onSaveAppearance: (patch: Partial<AppearanceSettings>) => Promise<void>
+  onPickWallpaper: () => Promise<void>
+  onUploadWallpaperFile: (file: File) => Promise<void>
+  onClearWallpaper: () => Promise<void>
+  focusMode?: boolean
+  onToggleFocusMode?: () => void
   onSaveConversation: (patch: Partial<ConversationSettings>) => Promise<void>
   onSaveProjectTrust: (id: string, preset: TrustPreset) => Promise<void>
   onSaveProjectRules: (id: string, rules: ToolPermissionRule[]) => Promise<void>
   onSaveDefaultProjectTrust: (preset: TrustPreset) => Promise<void>
 }
 
-
-function AppearancePage({ settings, onSave }: { settings: AppearanceSettings; onSave: Props['onSaveAppearance'] }) {
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  async function save(patch: Partial<AppearanceSettings>) {
-    setSaving(true)
-    setError(null)
-    try { await onSave(patch) } catch (err) { setError(errorText(err)) } finally { setSaving(false) }
-  }
-
-  return (
-    <>
-      <div className="settings-page-heading"><h1>外观与布局</h1><p>调整工作台在这台设备上的显示和停靠方式。</p></div>
-      {error && <p className="settings-feedback is-error" role="alert"><CircleAlert size={14} />{error}</p>}
-      <fieldset className="settings-card settings-appearance" disabled={saving}>
-        <SettingsRow id="appearance-theme" label="主题" description="同时应用到界面和窗口标题栏。">
-          <Segments labelId="appearance-theme-label" value={settings.theme} onChange={(theme) => void save({ theme })}
-            options={[{ value: 'system', label: '跟随系统' }, { value: 'light', label: '浅色' }, { value: 'dark', label: '深色' }]} />
-        </SettingsRow>
-        <SettingsRow id="appearance-width" label="对话列宽" description="时间线、输入区和最近项目共用同一宽度。">
-          <Segments labelId="appearance-width-label" value={settings.conversationWidth}
-            onChange={(conversationWidth) => void save({ conversationWidth })}
-            options={[{ value: 'standard', label: '标准' }, { value: 'wide', label: '宽' }, { value: 'full', label: '满宽' }]} />
-        </SettingsRow>
-        <SettingsRow id="appearance-font" label="代码字号" description="适用于代码块、文件预览、差异、工具输出和终端。">
-          <Segments labelId="appearance-font-label" value={settings.codeFontSize}
-            onChange={(codeFontSize) => void save({ codeFontSize })}
-            options={CODE_FONT_SIZES.map((value) => ({ value, label: `${value} px` }))} />
-        </SettingsRow>
-        <SettingsRow id="appearance-motion" label="减少动效" description="可主动关闭界面动效。系统的减少动效偏好也会生效。">
-          <button className="settings-switch" type="button" role="switch" aria-labelledby="appearance-motion-label"
-            aria-checked={settings.reduceMotion} onClick={() => void save({ reduceMotion: !settings.reduceMotion })}><span /></button>
-        </SettingsRow>
-        <SettingsRow id="appearance-terminal" label="默认终端位置" description="在下次打开终端时使用。">
-          <Segments labelId="appearance-terminal-label" value={settings.terminalPlacement}
-            onChange={(terminalPlacement) => void save({ terminalPlacement })}
-            options={[{ value: 'right', label: '右侧面板' }, { value: 'bottom', label: '底部' }]} />
-        </SettingsRow>
-      </fieldset>
-      <button className="btn-small settings-reset" type="button" disabled={saving} onClick={() => void save(DEFAULT_APPEARANCE)}>
-        恢复默认外观
-      </button>
-    </>
-  )
-}
 
 function CapabilityMark({ support }: { support: CapabilitySupport }) {
   const label = support === 'yes' ? '支持' : support === 'partial' ? '部分支持' : '不支持'
@@ -457,7 +428,20 @@ export function SettingsPage(props: Props) {
       </aside>
       <main ref={contentRef} className="settings-scroll">
         <div className="settings-content">
-          {destination.section === 'appearance' && <AppearancePage settings={props.appearance} onSave={props.onSaveAppearance} />}
+          {destination.section === 'appearance' && (
+            <SettingsAppearancePage
+              settings={props.appearance}
+              resolvedTheme={props.resolvedTheme}
+              customWallpaper={props.customWallpaper}
+              onPreview={props.onPreviewAppearance}
+              onSave={props.onSaveAppearance}
+              onPickWallpaper={props.onPickWallpaper}
+              onUploadWallpaperFile={props.onUploadWallpaperFile}
+              onClearWallpaper={props.onClearWallpaper}
+              focusMode={props.focusMode}
+              onToggleFocusMode={props.onToggleFocusMode}
+            />
+          )}
           {destination.section === 'conversation' && <ConversationPage settings={props.conversation} onSave={props.onSaveConversation} />}
           {destination.section === 'projects' && <ProjectPermissionsPage projects={props.projects} activeProjectId={props.activeProjectId}
             defaultPreset={props.defaultProjectTrust} onSaveProject={props.onSaveProjectTrust}

@@ -91,6 +91,10 @@ export interface HarnessStatus {
   sessionRoot: string
 }
 
+export function getConnectedHarnesses(harnesses: Record<HarnessId, HarnessStatus>): HarnessStatus[] {
+  return HARNESS_IDS.map((id) => harnesses[id]).filter((status): status is HarnessStatus => Boolean(status?.ready))
+}
+
 export interface ModelDescriptor {
   provider: string
   id: string
@@ -157,6 +161,10 @@ export interface ThreadEntry {
   updatedAt: number
   status: ThreadRunStatus
   lastError?: string | null
+  /** User-managed labels. Empty when unset. */
+  tags?: string[]
+  pinned?: boolean
+  archived?: boolean
 }
 
 export interface ImageAttachment {
@@ -499,6 +507,21 @@ export interface SendPromptInput {
   streamingBehavior?: 'steer' | 'followUp'
 }
 
+export interface CustomWallpaperInfo {
+  exists: boolean
+  dataUrl: string | null
+  fileName: string | null
+  mimeType: string | null
+  sizeBytes: number
+  updatedAt: number | null
+}
+
+export interface SetCustomWallpaperInput {
+  dataBase64: string
+  mimeType: string
+  fileName?: string
+}
+
 export interface AgentUiApi {
   getState(): Promise<PersistedState>
   getDiagnostics(refresh?: boolean): Promise<AppDiagnostics>
@@ -507,6 +530,10 @@ export interface AgentUiApi {
   setCustomBinaryPath(harness: HarnessId, binaryPath: string | null): Promise<Record<HarnessId, HarnessStatus>>
   setHarnessDefaults(harness: HarnessId, defaults: HarnessDefaults): Promise<HarnessDefaults>
   setAppearance(patch: Partial<AppearanceSettings>): Promise<AppearanceSettings>
+  getCustomWallpaper(): Promise<CustomWallpaperInfo>
+  pickCustomWallpaper(): Promise<CustomWallpaperInfo | null>
+  setCustomWallpaperData(input: SetCustomWallpaperInput): Promise<CustomWallpaperInfo>
+  clearCustomWallpaper(): Promise<void>
   setConversationSettings(patch: Partial<ConversationSettings>): Promise<ConversationSettings>
   setDefaultProjectTrust(preset: import('./tool-policy').TrustPreset): Promise<import('./tool-policy').TrustPreset>
   setActiveHarness(harness: HarnessId): Promise<void>
@@ -527,7 +554,7 @@ export interface AgentUiApi {
   createThread(input: CreateThreadInput): Promise<ThreadEntry>
   deleteThread(threadId: string): Promise<void>
   setActiveThread(threadId: string | null): Promise<void>
-  updateThreadMeta(threadId: string, patch: Partial<Pick<ThreadEntry, 'title' | 'harness' | 'modelProvider' | 'modelId' | 'thinkingLevel'>>): Promise<ThreadEntry>
+  updateThreadMeta(threadId: string, patch: Partial<Pick<ThreadEntry, 'title' | 'harness' | 'modelProvider' | 'modelId' | 'thinkingLevel' | 'tags' | 'pinned' | 'archived'>>): Promise<ThreadEntry>
   getThreadTimeline(threadId: string): Promise<TimelineItem[]>
   getThreadTurnDiff(threadId: string, summaryId: string): Promise<string | null>
   sendPrompt(input: SendPromptInput): Promise<void>
@@ -599,6 +626,8 @@ export interface AgentUiApi {
   onThreadEvent(cb: (envelope: ThreadEventEnvelope) => void): () => void
   onThreadStatus(cb: (update: ThreadStatusUpdate) => void): () => void
   onExtensionUiRequest(cb: (req: ExtensionUiRequest) => void): () => void
+  onFocusThread(cb: (threadId: string) => void): () => void
+  onQuickChat(cb: () => void): () => void
 
   // ── 设置：MCP / 插件 / 技能 / 使用情况 ──
   getEngineMcp(engine: ExtensionEngine, projectPath?: string | null): Promise<McpEngineSnapshot>

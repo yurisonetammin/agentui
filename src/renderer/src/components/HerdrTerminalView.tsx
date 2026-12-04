@@ -33,10 +33,15 @@ function base64ToBytes(data: string): Uint8Array {
   return bytes
 }
 
-function buildTheme(dark: boolean) {
-  return dark
-    ? { background: '#18191b', foreground: '#e9e9e7', cursor: '#e9e9e7' }
-    : { background: '#1e1f21', foreground: '#e6e5e2', cursor: '#f2f1ee' }
+function buildTheme() {
+  const styles = typeof document !== 'undefined' ? getComputedStyle(document.documentElement) : null
+  const isLight = typeof document !== 'undefined' && document.documentElement.dataset.themeMode === 'light'
+  const fallbackBg = isLight ? '#f0efed' : '#18191b'
+  const fallbackFg = isLight ? '#252726' : '#e9e9e7'
+  const background = styles?.getPropertyValue('--bg-code').trim() || fallbackBg
+  const foreground = styles?.getPropertyValue('--text-primary').trim() || fallbackFg
+  const cursor = styles?.getPropertyValue('--accent').trim() || foreground
+  return { background, foreground, cursor }
 }
 
 export function HerdrTerminalView({ paneId, connectionId, label }: HerdrTerminalViewProps) {
@@ -105,15 +110,21 @@ export function HerdrTerminalView({ paneId, connectionId, label }: HerdrTerminal
 
   // 组件挂载时创建 xterm 与事件订阅；paneId 变化重开流。
   useEffect(() => {
-    const dark = window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true
     const term = new Terminal({
       fontFamily: 'Consolas, "Cascadia Mono", monospace',
       fontSize: 12,
       cursorBlink: false,
       convertEol: false,
       scrollback: 4000,
-      theme: buildTheme(dark),
+      theme: buildTheme(),
       allowProposedApi: true,
+    })
+    const themeObserver = new MutationObserver(() => {
+      term.options.theme = buildTheme()
+    })
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme-mode', 'data-theme-preset'],
     })
     const fit = new FitAddon()
     term.loadAddon(fit)
@@ -173,6 +184,7 @@ export function HerdrTerminalView({ paneId, connectionId, label }: HerdrTerminal
     return () => {
       mountedRef.current = null
       cancelAnimationFrame(firstLayout)
+      themeObserver.disconnect()
       observer.disconnect()
       dataDisposable.dispose()
       binaryDisposable.dispose()

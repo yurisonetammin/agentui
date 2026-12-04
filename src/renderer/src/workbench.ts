@@ -1,4 +1,5 @@
 import type { ThreadRunStatus } from '@shared/types'
+export { getConnectedHarnesses } from '@shared/types'
 
 const STATUS: Record<ThreadRunStatus, { label: string; color: string }> = {
   idle: { label: '空闲', color: 'idle' },

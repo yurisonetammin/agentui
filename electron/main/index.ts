@@ -1,7 +1,9 @@
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, Menu, nativeImage, nativeTheme, Notification, shell, Tray } from 'electron'
+import { app, BrowserWindow, globalShortcut, Menu, nativeImage, nativeTheme, Notification, shell, Tray } from 'electron'
+import type { ThreadStatusUpdate } from '@shared/types'
+import { getThemeWindowChrome } from '@shared/themes'
 import { HarnessDiscoveryService } from './discovery'
 import { BrowserCompanionService } from './browser-companion'
 import { BrowserWindowService } from './browser-window-service'
@@ -18,12 +20,14 @@ import { SessionSearchService } from './sessions/search-index'
 import { StateStore } from './store'
 import { TerminalService } from './terminal-service'
 import { UsageService } from './usage-service'
+import { WallpaperService } from './wallpaper-service'
 import { WorkspaceBrowserService } from './workspace-browser'
 import { WorkspaceFileService } from './workspace-files'
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let isQuitting = false
+const threadStatusMemory = new Map<string, ThreadStatusUpdate['status']>()
 
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.agentui.desktop')
@@ -56,6 +60,7 @@ function resolveAppIcon(): Electron.NativeImage | string | undefined {
 }
 
 const store = new StateStore(process.env.AGENTUI_STATE_PATH || undefined)
+const wallpaper = new WallpaperService(dirname(store.path))
 const discovery = new HarnessDiscoveryService()
 const models = new ModelCatalogService(discovery)
 const git = new GitService()
@@ -94,6 +99,7 @@ const runtimeManager = new RuntimeManager(store, discovery, {
     }
   },
   onThreadStatus: (update) => {
+    notifyThreadStatus(update)
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('agentui:threadStatus', update)
     }
@@ -165,17 +171,54 @@ function showMainWindow(): void {
   mainWindow.focus()
 }
 
+function taskCounts(): { running: number; waiting: number } {
+  const threads = store.snapshot().threads
+  return {
+    running: threads.filter((thread) => thread.status === 'starting' || thread.status === 'streaming' || thread.status === 'compacting').length,
+    waiting: threads.filter((thread) => thread.status === 'waiting_ui').length,
+  }
+}
+
+function notifyThreadStatus(update: ThreadStatusUpdate): void {
+  const previous = threadStatusMemory.get(update.threadId)
+  threadStatusMemory.set(update.threadId, update.status)
+  syncTray()
+  if (mainWindow?.isFocused()) return
+  const titleText = store.snapshot().threads.find((thread) => thread.id === update.threadId)?.title || '会话'
+  let title: string | null = null
+  let body = titleText
+  if (update.status === 'waiting_ui' && previous !== 'waiting_ui') {
+    title = 'AgentUI 待审批'
+    body = `${titleText} 需要你确认`
+  } else if ((update.status === 'error' || update.status === 'disconnected') && previous !== update.status) {
+    title = 'AgentUI 任务失败'
+    body = (update.lastError || `${titleText} 未能完成`).slice(0, 160)
+  } else if (update.status === 'idle' && (previous === 'streaming' || previous === 'compacting' || previous === 'starting')) {
+    title = 'AgentUI 任务完成'
+  }
+  if (!title || !Notification.isSupported()) return
+  try {
+    const notice = new Notification({ title, body })
+    notice.on('click', () => {
+      showMainWindow()
+      sendToWindow('agentui:focusThread', update.threadId)
+    })
+    notice.show()
+  } catch {
+    /* Notification failures should not interrupt the session. */
+  }
+}
+
 function refreshTrayMenu(): void {
   if (!tray || tray.isDestroyed()) return
   const enabledCount = scheduleService.snapshot().tasks.filter((t) => t.enabled).length
-  tray.setToolTip(
-    enabledCount > 0
-      ? `AgentUI — ${enabledCount} 个定时任务运行中`
-      : 'AgentUI — 多引擎编码 Agent 工作台',
-  )
+  const { running, waiting } = taskCounts()
+  tray.setToolTip(`AgentUI — 运行中 ${running} · 待审批 ${waiting}`)
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: '显示 AgentUI', click: () => showMainWindow() },
+      { label: `运行中任务：${running}`, enabled: false },
+      { label: `待审批：${waiting}`, enabled: false },
       { label: `启用中的定时任务：${enabledCount} 个`, enabled: false },
       { type: 'separator' },
       {
@@ -189,7 +232,8 @@ function refreshTrayMenu(): void {
 }
 
 function syncTray(): void {
-  const wantTray = store.snapshot().appearance.closeToTray
+  const { running, waiting } = taskCounts()
+  const wantTray = store.snapshot().appearance.closeToTray || running > 0 || waiting > 0
   if (!wantTray) {
     if (tray && !tray.isDestroyed()) tray.destroy()
     tray = null
@@ -208,13 +252,33 @@ function syncTray(): void {
   refreshTrayMenu()
 }
 
+function currentWindowChrome() {
+  const preset = store.snapshot().appearance.themePreset
+  const mode = nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
+  return getThemeWindowChrome(preset, mode)
+}
+
+function syncWindowChrome(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  const chrome = currentWindowChrome()
+  mainWindow.setBackgroundColor(chrome.backgroundColor)
+  if (process.platform !== 'darwin') {
+    mainWindow.setTitleBarOverlay({
+      color: '#00000000',
+      symbolColor: chrome.symbolColor,
+      height: 46,
+    })
+  }
+}
+
 function createMainWindow(): void {
   const rendererFilePath = join(__dirname, '../renderer/index.html')
   const rendererFileUrl = pathToFileURL(rendererFilePath).href
 
+  const initialChrome = currentWindowChrome()
   const overlay = () => ({
     color: '#00000000',
-    symbolColor: nativeTheme.shouldUseDarkColors ? '#e9e9e7' : '#252726',
+    symbolColor: currentWindowChrome().symbolColor,
     height: 46,
   })
   const win = new BrowserWindow({
@@ -222,7 +286,7 @@ function createMainWindow(): void {
     height: 920,
     minWidth: 1020,
     minHeight: 640,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#18191b' : '#faf9f7',
+    backgroundColor: initialChrome.backgroundColor,
     title: 'AgentUI — 多引擎编码 Agent 工作台',
     titleBarStyle: 'hidden',
     titleBarOverlay: process.platform === 'darwin' ? true : overlay(),
@@ -237,7 +301,7 @@ function createMainWindow(): void {
   })
   mainWindow = win
   const onThemeUpdate = () => {
-    if (process.platform !== 'darwin' && !win.isDestroyed()) win.setTitleBarOverlay(overlay())
+    syncWindowChrome()
   }
   nativeTheme.on('updated', onThemeUpdate)
 
@@ -312,11 +376,20 @@ void app.whenReady().then(async () => {
     runtimeManager,
     sessionSearch,
     scheduleService,
-    onAppearanceChanged: () => syncTray(),
+    wallpaper,
+    onAppearanceChanged: () => {
+      syncTray()
+      syncWindowChrome()
+    },
   })
   browserWindowService.register()
   scheduleService.start()
   syncTray()
+  globalShortcut.register('CommandOrControl+Shift+Space', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) createMainWindow()
+    else if (!mainWindow.isVisible() || mainWindow.isMinimized()) showMainWindow()
+    sendToWindow('agentui:quickChat', null)
+  })
   await discovery.refresh(store.snapshot().customBinaryPaths).catch(() => undefined)
   createMainWindow()
 
@@ -334,6 +407,7 @@ app.on('before-quit', (event) => {
   if (isQuitting) return
   event.preventDefault()
   isQuitting = true
+  globalShortcut.unregisterAll()
   scheduleService.dispose()
   if (tray && !tray.isDestroyed()) {
     tray.destroy()

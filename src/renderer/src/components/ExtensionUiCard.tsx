@@ -85,6 +85,7 @@ export function ExtensionUiCard({
           <span>{request.title}</span>
         </h3>
         <div className="approval-meta">
+          <span className={`approval-badge${isHighRisk ? ' is-high' : ''}`}>{isHighRisk ? '高风险' : '需确认'}</span>
           {request.policyPreset && (
             <span className="mono-chip" title="当前项目的工具权限预设">
               {TRUST_PRESET_LABELS[request.policyPreset]}

@@ -228,3 +228,24 @@
 - **#7 双会话实时分屏（Split View）+ Subagent 嵌套进度卡 + 全局待审批/运行中状态条**：新增 [src/shared/subagent.ts](../src/shared/subagent.ts) 识别 `Task`/`subagent`/`Agent` 等子代理委派调用，[AssistantMessage.tsx](../src/renderer/src/components/AssistantMessage.tsx) 将其独立渲染为嵌套进度卡（角色徽标、模型、任务摘要、状态耗时、可展开委派内容与返回结果）；[Sidebar.tsx](../src/renderer/src/components/Sidebar.tsx) 顶部常驻「待审批 / 运行中」聚合横条（项目折叠时亦可一键跳转处理审批），并在会话行提供「在分屏打开」入口；新增 [SplitThreadPane.tsx](../src/renderer/src/components/SplitThreadPane.tsx) 并在 [App.tsx](../src/renderer/src/App.tsx) 与 [WorkbenchHeader.tsx](../src/renderer/src/components/WorkbenchHeader.tsx) 接入左右双栏实时分屏对比（各自独立时间线、审批卡、互换/聚焦与紧凑输入框）。
 - **全量验证**：`npm run typecheck` 通过（0 错误）；`npm test` **26 个测试文件、239 项通过 / 5 项门控跳过**（新增 [tests/p1-features.test.ts](../tests/p1-features.test.ts) 9 项）；`npm run build` 通过（`out/preload/index.cjs` 12.33 kB）；`npm run test:e2e` **12/12 通过**（5.1s，新增 CodeMirror 6 编辑保存与外部编辑器探测、并排 Diff 切换、双会话分屏互换、Cron 定时任务增删启停、独立浏览器 DOM 元素批注投递端到端校验，0 console/page/CSP errors）。
 - **重打包与文档同步**：已重新执行 Windows 分发构建，产出 `release/AgentUI-Setup-0.1.0-x64.exe`（92.17 MB）、`release/AgentUI-Portable-0.1.0-x64.exe`（83.70 MB）及 `release/win-unpacked/AgentUI.exe`，并通过 `AGENTUI_E2E_EXECUTABLE` 对打包后 `AgentUI.exe` 跑通全部 **12/12** 端到端回归测试（5.0s）；同步重写 [README.md](../README.md) 并补齐 [PLAN.md](PLAN.md) Phase 4 说明。
+
+### 5.12 预设配色主题包、自定义壁纸/渐变背景与实时毛玻璃调节 (2026-11-25)
+
+- **8 套深/浅双模式预设配色主题包**：新增 [src/shared/themes.ts](../src/shared/themes.ts) 与 [src/renderer/src/themes.css](../src/renderer/src/themes.css)，内置 `default`（默认青灰）、`catppuccin`、`tokyo-night`、`dracula`、`nord`、`codex-slate`、`rose-pine`、`oled`（纯黑/高对比白）共 16 套完整调色板（含 `--bg-*`、`--accent*`、`--cm-*` 代码高亮与 `.hljs-*` 映射）；[App.tsx](../src/renderer/src/App.tsx) 同步 `html[data-theme-mode]` 与 `html[data-theme-preset]`，[index.ts](../electron/main/index.ts) 经 `getThemeWindowChrome()` 动态同步窗口底色与标题栏控制按钮颜色，[HerdrTerminalView.tsx](../src/renderer/src/components/HerdrTerminalView.tsx) 通过 `MutationObserver` 实时更新 xterm 终端主题。
+- **自定义壁纸与内置渐变背景**：[src/shared/themes.ts](../src/shared/themes.ts) 提供 6 套纯 CSS 深/浅自适应渐变背景；新增 [electron/main/wallpaper-service.ts](../electron/main/wallpaper-service.ts)（壁纸落盘至 `<stateDir>/wallpapers/` 并原子写入 `meta.json`，魔数校验仅允许 PNG/JPG/WebP/GIF/BMP/AVIF 光栅图片、拒绝 SVG/非法载荷、15 MB 上限），经 `appearance:getWallpaper` / `pickWallpaper` / `setWallpaperData` / `clearWallpaper` IPC 与 [preload/index.ts](../electron/preload/index.ts) 暴露至渲染端，支持对话框选图、拖拽/浏览上传、`cover`/`contain` 缩放与一键清除。
+- **毛玻璃透明度 / 模糊 / 暗幕实时调节**：[settings.ts](../src/shared/settings.ts) 扩展 `AppearanceSettings`（`themePreset`、`wallpaperMode`、`wallpaperPreset`、`wallpaperFit`、`surfaceOpacity`、`wallpaperBlur`、`wallpaperVeil`、`glassBlur`）；`computeGlassCssVars()` 纯函数计算 `--glass-*-alpha`、`--glass-backdrop`、`--wallpaper-blur`、`--wallpaper-blur-scale` 与 `--wallpaper-veil`；渲染端在开启壁纸/渐变时激活 `.app-shell[data-wallpaper-active="true"]` 毛玻璃层级（滑块拖动即时预览 + 140ms 防抖落盘，纯色模式零额外渲染开销）。新增 [SettingsAppearancePage.tsx](../src/renderer/src/components/SettingsAppearancePage.tsx) 提供实时迷你预览、主题包色板网格、渐变/壁纸切换与 4 项毛玻璃调节滑块。
+- **全量验证**：`npm run typecheck` 通过（0 错误）；`npm test` **27 个测试文件、244 项通过 / 5 项门控跳过**（新增 [tests/themes-and-wallpaper.test.ts](../tests/themes-and-wallpaper.test.ts) 5 项）；`npm run build` 通过（`out/preload/index.cjs` 12.69 kB，生产 CSP 保持严格 `script-src 'self'` 与 `img-src 'self' data:`）；`npm run test:e2e` **13/13 通过**（7.4s，新增主题包切换、渐变/自定义壁纸、毛玻璃滑块实时 CSS 变量与状态持久化、SVG 拒绝及恢复默认外观校验，0 console/page errors）。
+
+### 5.13 侧栏顶部引擎切换器（仅显示已连接引擎） (2026-11-25)
+
+- 参考 `gooey-pi` 顶部切换栏交互，将原先位于侧栏左下角 `.sidebar-footer` 的 7 引擎图标条移至 `.sidebar` 最上方（`.sidebar-engine-switcher`），由 [Sidebar.tsx](../src/renderer/src/components/Sidebar.tsx) 渲染当前活动引擎触发条，点击展开已连接引擎下拉列表（支持外部点击与 `Escape` 关闭、快速重新探测与跳转引擎设置）。
+- [workbench.ts](../src/renderer/src/workbench.ts) 新增 `getConnectedHarnesses()` 纯函数过滤 `ready === true` 的引擎；切换下拉列表与 `Ctrl+K` 命令面板的引擎切换项均**不显示未连接的引擎**。
+- 新增单元测试 [tests/sidebar-switcher.test.ts](../tests/sidebar-switcher.test.ts) 与 E2E 用例（校验位置在搜索框上方、底部旧引擎条移除、列表与 `discoverHarnesses` 就绪集合 1:1 一致及切换交互）。
+
+### 5.14 工作台产品化：会话标签、首页、设计令牌与自定义主题 (2026-12-02)
+
+- **会话标签与布局记忆**：主工作区顶部增加会话标签（关闭、拖动排序、分屏、`Ctrl+Tab` 切换）。每个项目把侧栏宽度、分屏比例、右侧面板、底栏终端和已打开标签记在本地 `agentui.project-layouts.v1`。窄窗口侧栏收成图标栏，工具面板改为浮层；侧栏可拖动调宽。
+- **首页 / 任务中心**：没有活动会话时进入首页，汇总继续上次会话、运行中与待审批、最近项目、Git 变更、关联 PR、Token / 费用 / 活跃天，以及「检测引擎 → 配置模型 → 打开项目 → 发起任务」引导。
+- **视觉令牌与密度**：补齐字号、间距、阴影、表面、圆角、焦点环和 120–160ms 动效变量。默认正文 14px，设置里可切换界面字号、紧凑/舒适密度、圆角和专注模式。
+- **自定义主题与会话管理**：外观页用 7 个种子色实时推导界面，支持导入/导出 JSON；预览改为 Windows 标题按钮。会话可置顶、归档、打标签，并导出 Markdown / HTML。`Ctrl+F` 搜索当前会话。
+- **验证**：`npm run typecheck` 通过。`npm test` 在完整并行运行时有 1 项既有 Git 工作树用例因 5 秒超时失败，单独重跑通过；与本次改动相关的外观、布局、快捷键和存储测试通过。尚未重新跑 Playwright 端到端。

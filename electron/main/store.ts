@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { HARNESS_IDS, type PersistedState } from '@shared/types'
+import { normalizeStoredThread } from '@shared/session-meta'
 import { DEFAULT_APPEARANCE, DEFAULT_CONVERSATION, normalizeAppearance, normalizeConversation, normalizeHarnessSettings } from '@shared/settings'
 import { DEFAULT_HERDR_SETTINGS, normalizeHerdrSettings } from '@shared/herdr'
 import { isTrustPreset, normalizePermissionRules } from '@shared/tool-policy'
@@ -44,7 +45,7 @@ export class StateStore {
             }))
           : [],
         threads: Array.isArray(raw.threads)
-          ? raw.threads.map((t) => ({ ...t, status: 'idle', lastError: null }))
+          ? raw.threads.map((t) => normalizeStoredThread(t))
           : [],
         customBinaryPaths: raw.customBinaryPaths && typeof raw.customBinaryPaths === 'object' ? raw.customBinaryPaths : {},
         appearance: normalizeAppearance(raw.appearance),
@@ -67,11 +68,7 @@ export class StateStore {
     const tmp = `${this.filePath}.tmp-${process.pid}-${Date.now()}`
     const cleanState: PersistedState = {
       ...next,
-      threads: next.threads.map((t) => ({
-        ...t,
-        status: 'idle',
-        lastError: null,
-      })),
+      threads: next.threads.map((t) => normalizeStoredThread(t)),
     }
     writeFileSync(tmp, JSON.stringify(cleanState, null, 2), 'utf8')
     renameSync(tmp, this.filePath)

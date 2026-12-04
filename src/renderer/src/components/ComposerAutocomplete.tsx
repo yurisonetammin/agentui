@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
-import { FileCode2, Terminal } from 'lucide-react'
+import { FileCode2, MessagesSquare, Terminal } from 'lucide-react'
 import type { SlashCommandDescriptor, WorkspaceFileEntry } from '@shared/types'
+import type { SessionMentionCandidate } from '@shared/session-mention'
 
 const SOURCE_LABELS: Record<SlashCommandDescriptor['source'], string> = {
   builtin: '工作台',
@@ -14,20 +15,24 @@ export function ComposerAutocomplete({
   query,
   files,
   commands,
+  sessions = [],
   selectedIndex,
   loading = false,
   onSelectFile,
   onSelectCommand,
+  onSelectSession,
   onHoverIndex,
 }: {
-  kind: 'file' | 'slash'
+  kind: 'file' | 'slash' | 'session'
   query: string
   files: WorkspaceFileEntry[]
   commands: SlashCommandDescriptor[]
+  sessions?: SessionMentionCandidate[]
   selectedIndex: number
   loading?: boolean
   onSelectFile: (entry: WorkspaceFileEntry) => void
   onSelectCommand: (cmd: SlashCommandDescriptor) => void
+  onSelectSession?: (session: SessionMentionCandidate) => void
   onHoverIndex: (idx: number) => void
 }) {
   const listRef = useRef<HTMLDivElement | null>(null)
@@ -39,16 +44,17 @@ export function ComposerAutocomplete({
     }
   }, [selectedIndex])
 
-  const count = kind === 'file' ? files.length : commands.length
+  const count = kind === 'file' ? files.length : kind === 'session' ? sessions.length : commands.length
+  const heading = kind === 'file'
+    ? `引用工作区文件 ${query ? `· "${query}"` : ''}`
+    : kind === 'session'
+      ? `引用会话 ${query ? `· ${query}` : '· 输入 @session'}`
+      : `斜杠命令 ${query ? `· /${query}` : ''}`
 
   return (
     <div className="autocomplete-popover" role="listbox">
       <div className="autocomplete-header">
-        <span>
-          {kind === 'file'
-            ? `引用工作区文件 ${query ? `· "${query}"` : ''}`
-            : `斜杠命令 ${query ? `· /${query}` : ''}`}
-        </span>
+        <span>{heading}</span>
         <span className="autocomplete-hint">↑↓ 选择 · Tab / Enter 确认 · Esc 关闭</span>
       </div>
 
@@ -57,8 +63,26 @@ export function ComposerAutocomplete({
           <div className="autocomplete-empty">正在扫描工作区文件...</div>
         ) : count === 0 ? (
           <div className="autocomplete-empty">
-            {kind === 'file' ? '未找到匹配的工作区文件' : '未找到匹配的命令'}
+            {kind === 'file' ? '未找到匹配的工作区文件' : kind === 'session' ? '未找到可引用的会话' : '未找到匹配的命令'}
           </div>
+        ) : kind === 'session' ? (
+          sessions.map((session, idx) => (
+            <button
+              key={session.id}
+              type="button"
+              data-ac-index={idx}
+              className={`autocomplete-item ${idx === selectedIndex ? 'active' : ''}`}
+              onMouseEnter={() => onHoverIndex(idx)}
+              onMouseDown={(e) => {
+                e.preventDefault()
+                onSelectSession?.(session)
+              }}
+            >
+              <MessagesSquare size={13} color="var(--accent)" style={{ flexShrink: 0 }} />
+              <span className="ac-primary">{session.title || '未命名会话'}</span>
+              <span className="ac-secondary">{session.harness}</span>
+            </button>
+          ))
         ) : kind === 'file' ? (
           files.map((entry, idx) => {
             const slashPos = entry.path.lastIndexOf('/')

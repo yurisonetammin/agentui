@@ -28,6 +28,8 @@
 | [src/shared/browser-annotation.ts](src/shared/browser-annotation.ts) | 独立浏览器 DOM 元素点选数据结构与 Composer 批注格式化纯函数 |
 | [src/shared/scheduler.ts](src/shared/scheduler.ts) | 纯 JS 5 段 Cron 解析、`nextCronRun` 计算、定时任务类型与 Prime 后台状态/计划解析 |
 | [src/shared/subagent.ts](src/shared/subagent.ts) | 识别与提取 Subagent / `Task` 委派类工具调用信息的纯函数 |
+| [src/shared/themes.ts](src/shared/themes.ts) | 8 套深/浅配色主题包元数据、6 套内置渐变背景、壁纸魔数校验与毛玻璃 CSS 变量纯函数计算 |
+| [electron/main/wallpaper-service.ts](electron/main/wallpaper-service.ts) | `WallpaperService`：自定义壁纸文件原子落盘、魔数格式校验（仅光栅图片，15MB 上限）与清理 |
 | [electron/main/schedule-service.ts](electron/main/schedule-service.ts) | `ScheduleService`：纯 JS 定时任务调度、原子持久化至 `schedules.json`、失败桌面通知与 Prime 原生心跳/计划只读探测 |
 | [electron/main/external-editor.ts](electron/main/external-editor.ts) | 外部编辑器（VS Code / Cursor / 系统资源管理器）探测与 `shell: false` 精准行号打开（含路径越界守卫） |
 | [assets/](assets/) | 应用透明圆角图标资源（`icon.ico` 多分辨率 16–256px、`icon.png` 512px） |

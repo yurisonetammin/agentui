@@ -304,9 +304,12 @@ test.describe('AgentUI Electron E2E regression', () => {
 
   test('annotates a Diff line range and injects formatted review comment into Composer', async () => {
     const { page } = ctx!
-    const changesBtn = page.locator('.workspace-tools button[aria-label="变更"]')
-    const pressed = await changesBtn.getAttribute('aria-pressed')
-    if (pressed !== 'true') {
+    const toolsMenu = page.locator('summary[aria-label="工作区工具"]')
+    await toolsMenu.click()
+    const changesBtn = page.locator('.tool-overflow-menu').getByRole('button', { name: '变更', exact: true })
+    if ((await changesBtn.getAttribute('aria-pressed')) === 'true') {
+      await toolsMenu.click()
+    } else {
       await changesBtn.click()
     }
     await expect(page.locator('.git-delivery-bar')).toBeVisible()
@@ -337,8 +340,10 @@ test.describe('AgentUI Electron E2E regression', () => {
 
   test('edits and saves a workspace file with CodeMirror 6 and lists external editors', async () => {
     const { page, projectDir } = ctx!
-    const filesBtn = page.locator('.workspace-tools button[aria-label="文件"]')
+    await page.locator('summary[aria-label="工作区工具"]').click()
+    const filesBtn = page.locator('.tool-overflow-menu').getByRole('button', { name: '文件', exact: true })
     await filesBtn.click()
+    await expect(filesBtn).toBeHidden()
     await expect(page.locator('.ws-files-panel')).toBeVisible()
 
     // Open README.md in CodeMirror 6 editor
@@ -368,7 +373,8 @@ test.describe('AgentUI Electron E2E regression', () => {
     const { page } = ctx!
     await page.locator('.project-actions button[title*="新建对话"]').first().click()
 
-    const splitBtn = page.locator('button[aria-label="开启双会话分屏"]')
+    await page.locator('summary[aria-label="工作区工具"]').click()
+    const splitBtn = page.locator('.tool-overflow-menu').getByRole('button', { name: '分屏', exact: true })
     await expect(splitBtn).toBeEnabled()
     await splitBtn.click()
     await expect(page.locator('.split-thread-pane')).toBeVisible()
@@ -421,6 +427,152 @@ test.describe('AgentUI Electron E2E regression', () => {
 
     await page.keyboard.press('Escape')
     await expect(page.locator('.settings-sidebar')).toHaveCount(0)
+  })
+
+  test('switches color theme presets, preset/custom wallpapers, and real-time frosted glass sliders', async () => {
+    const { page } = ctx!
+    await page.locator('button[aria-label="设置"], button[title*="设置"]').first().click()
+    await expect(page.locator('.settings-sidebar')).toBeVisible()
+
+    await page.locator('.settings-sidebar button', { hasText: '外观与布局' }).first().click()
+    await expect(page.locator('#appearance-preset')).toBeVisible()
+
+    // Select Catppuccin color preset
+    await page.locator('.theme-preset-card[data-preset-id="catppuccin"]').click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme-preset', 'catppuccin')
+
+    // Enable built-in gradient wallpaper
+    await page.locator('#appearance-wallpaper button', { hasText: '内置渐变' }).click()
+    await expect(page.locator('.app-shell')).toHaveAttribute('data-wallpaper-active', 'true')
+    await expect(page.locator('.wallpaper-backdrop .wallpaper-gradient')).toBeVisible()
+
+    // Adjust all four frosted glass sliders and confirm immediate CSS variable updates + persistence
+    await page.locator('input[aria-label="面板不透明度"]').fill('70')
+    await page.locator('input[aria-label="面板毛玻璃模糊"]').fill('18')
+    await page.locator('input[aria-label="背景壁纸模糊"]').fill('9')
+    await page.locator('input[aria-label="背景暗幕遮罩"]').fill('42')
+
+    const cssVars = await page.evaluate(() => {
+      const shell = (globalThis as unknown as { document: { querySelector: (s: string) => { style: { getPropertyValue: (k: string) => string } } | null } }).document.querySelector('.app-shell')
+      return {
+        opacity: shell?.style.getPropertyValue('--surface-opacity'),
+        backdrop: shell?.style.getPropertyValue('--glass-backdrop'),
+        wpBlur: shell?.style.getPropertyValue('--wallpaper-blur'),
+        veil: shell?.style.getPropertyValue('--wallpaper-veil'),
+      }
+    })
+    expect(cssVars).toEqual({
+      opacity: '70%',
+      backdrop: 'blur(18px) saturate(1.16)',
+      wpBlur: '9px',
+      veil: '42%',
+    })
+
+    // Wait past debounce window and verify state persistence
+    await expect.poll(async () => {
+      return await page.evaluate(async () => {
+        const api = (globalThis as unknown as { agentui: AgentUiApi }).agentui
+        const st = await api.getState()
+        return {
+          themePreset: st.appearance.themePreset,
+          wallpaperMode: st.appearance.wallpaperMode,
+          surfaceOpacity: st.appearance.surfaceOpacity,
+          glassBlur: st.appearance.glassBlur,
+          wallpaperBlur: st.appearance.wallpaperBlur,
+          wallpaperVeil: st.appearance.wallpaperVeil,
+        }
+      })
+    }).toEqual({
+      themePreset: 'catppuccin',
+      wallpaperMode: 'preset',
+      surfaceOpacity: 70,
+      glassBlur: 18,
+      wallpaperBlur: 9,
+      wallpaperVeil: 42,
+    })
+
+    // Verify custom raster PNG wallpaper via IPC + UI image mount, and rejection of SVG
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2DcAAAAASUVORK5CYII='
+    const uploadCheck = await page.evaluate(async (b64) => {
+      const api = (globalThis as unknown as { agentui: AgentUiApi }).agentui
+      let svgRejected = false
+      try {
+        await api.setCustomWallpaperData({ dataBase64: btoa('<svg></svg>'), mimeType: 'image/svg+xml', fileName: 'bad.svg' })
+      } catch {
+        svgRejected = true
+      }
+      const saved = await api.setCustomWallpaperData({ dataBase64: b64, mimeType: 'image/png', fileName: 'e2e.png' })
+      return { svgRejected, savedExists: saved.exists }
+    }, pngBase64)
+    expect(uploadCheck).toEqual({ svgRejected: true, savedExists: true })
+
+    // Clear wallpaper & reset appearance back to defaults cleanly
+    await page.evaluate(async () => {
+      const api = (globalThis as unknown as { agentui: AgentUiApi }).agentui
+      await api.clearCustomWallpaper()
+    })
+    await page.locator('.settings-reset', { hasText: '恢复默认外观' }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme-preset', 'default')
+    await expect(page.locator('.app-shell')).not.toHaveAttribute('data-wallpaper-active', 'true')
+
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.settings-sidebar')).toHaveCount(0)
+  })
+
+  test('renders engine switcher at top of sidebar and hides unconnected engines', async () => {
+    const { page } = ctx!
+
+    // Bottom engine strip is removed
+    await expect(page.locator('.sidebar-footer .engine-strip')).toHaveCount(0)
+
+    const trigger = page.locator('.sidebar-engine-switcher .engine-switcher-trigger')
+    await expect(trigger).toBeVisible()
+
+    // Switcher sits above .sidebar-header
+    const layoutOrder = await page.evaluate(() => {
+      const doc = (globalThis as unknown as { document: { querySelector: (s: string) => { getBoundingClientRect: () => { top: number } } | null } }).document
+      const switcherTop = doc.querySelector('.sidebar-engine-switcher')?.getBoundingClientRect().top ?? 0
+      const headerTop = doc.querySelector('.sidebar-header')?.getBoundingClientRect().top ?? 0
+      return { switcherTop, headerTop }
+    })
+    expect(layoutOrder.switcherTop).toBeLessThan(layoutOrder.headerTop)
+
+    // Ready harnesses from main process
+    const readyIds = await page.evaluate(async () => {
+      const api = (globalThis as unknown as { agentui: AgentUiApi }).agentui
+      const statuses = await api.discoverHarnesses(false)
+      return Object.values(statuses)
+        .filter((s) => s.ready)
+        .map((s) => s.id)
+    })
+
+    await trigger.click()
+    const menu = page.locator('#sidebar-engine-menu')
+    await expect(menu).toBeVisible()
+
+    const optionIds = await menu
+      .locator('.engine-switcher-option')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-harness-id')))
+    expect(optionIds).toEqual(readyIds)
+
+    // Escape closes the dropdown without side effects
+    await page.keyboard.press('Escape')
+    await expect(menu).toHaveCount(0)
+
+    // If at least 2 engines are connected, verify switching updates trigger and closes menu
+    if (readyIds.length >= 2) {
+      await trigger.click()
+      const currentName = await trigger.locator('.engine-switcher-name').textContent()
+      const altOption = menu.locator('.engine-switcher-option:not(.is-active)').first()
+      const altName = await altOption.locator('.engine-switcher-option-name').textContent()
+      await altOption.click()
+      await expect(menu).toHaveCount(0)
+      expect(altName).not.toBe(currentName)
+      await expect(trigger.locator('.engine-switcher-name')).toHaveText(altName!)
+
+      // Restore original E2E thread selection
+      await page.locator('.thread-row', { hasText: 'E2E 初始会话' }).first().click()
+    }
   })
 
   test('opens standalone browser window, exposes element picker, and delivers DOM annotation to Composer', async () => {

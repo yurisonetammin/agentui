@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { Bot, CheckCircle2, ChevronDown, ChevronRight, Loader2, Wrench, XCircle } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Bot, CheckCircle2, ChevronDown, ChevronRight, Copy, Loader2, Wrench, XCircle } from 'lucide-react'
 import { extractSubagentInfo, type SubagentCallInfo } from '@shared/subagent'
 import type { TimelineItem, ToolCallItem } from '@shared/types'
 import { MarkdownView } from './MarkdownView'
@@ -10,10 +10,12 @@ function SubagentProgressCard({
   tool,
   info,
   codeFontSize,
+  onOpenTranscript,
 }: {
   tool: ToolCallItem
   info: SubagentCallInfo
   codeFontSize: number
+  onOpenTranscript?: (info: SubagentCallInfo, output: string) => void
 }) {
   const [open, setOpen] = useState(tool.status === 'running' || tool.status === 'error')
   const previewOutput = tool.output
@@ -24,6 +26,7 @@ function SubagentProgressCard({
 
   return (
     <div className={`subagent-card is-${info.status}`}>
+      <div className="subagent-header-row">
       <button type="button" className="subagent-header" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <span className="subagent-header-left">
           <span className="subagent-tree-dot" aria-hidden="true" />
@@ -47,6 +50,16 @@ function SubagentProgressCard({
           {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
         </span>
       </button>
+      {onOpenTranscript && (
+        <button
+          type="button"
+          className="subagent-open"
+          onClick={() => onOpenTranscript(info, tool.output)}
+        >
+          查看记录
+        </button>
+      )}
+      </div>
       {open && (
         <div className="subagent-body" style={{ fontSize: codeFontSize }}>
           {info.prompt && (
@@ -91,11 +104,25 @@ function summarizeTools(tools: ToolCallItem[]): string {
 /** Explicit open/closed choices, kept outside React so virtual-list unmounts don't reset them. */
 const toolGroupOpen = new Map<string, boolean>()
 
-export function AssistantMessage({ item, codeFontSize, collapseToolGroups, cwd }: {
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const seconds = Math.max(0, Math.round((now - since) / 1000))
+  const label = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`
+  return <span className="assistant-elapsed">{label}</span>
+}
+
+export function AssistantMessage({ item, codeFontSize, collapseToolGroups, cwd, engineLabel, onOpenSubagent, onCopy }: {
   item: Extract<TimelineItem, { role: 'assistant' }>
   codeFontSize: number
   collapseToolGroups: boolean
   cwd?: string | null
+  engineLabel?: string | null
+  onOpenSubagent?: (info: SubagentCallInfo, output: string) => void
+  onCopy?: () => void
 }) {
   const groups: Array<
     | { key: string; kind: 'tools'; tools: ToolCallItem[] }
@@ -120,8 +147,28 @@ export function AssistantMessage({ item, codeFontSize, collapseToolGroups, cwd }
     else groups.push({ key: tool.id, kind: 'tools', tools: [tool] })
   })
 
+  const clock = Number.isFinite(item.timestamp)
+    ? new Date(item.timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    : ''
+
   return (
     <div className="msg-assistant">
+      <div className="assistant-headline">
+        <span className="assistant-avatar" aria-hidden="true"><Bot size={13} /></span>
+        <span className="assistant-headline-copy">
+          <strong>{engineLabel || '助手'}</strong>
+          {item.model && <span className="mono-chip">{item.model}</span>}
+        </span>
+        {item.streaming ? <Elapsed since={item.timestamp} /> : clock && <time dateTime={new Date(item.timestamp).toISOString()}>{clock}</time>}
+        {onCopy && (
+          <button type="button" className="assistant-copy" title="复制回复" aria-label="复制回复" onClick={onCopy}>
+            <Copy size={12} />
+          </button>
+        )}
+      </div>
+      {item.streaming && groups.length === 0 && (
+        <div className="stream-skeleton" aria-hidden="true"><span /><span /></div>
+      )}
       {groups.map((group, index) => {
         if (group.kind === 'text') {
           return group.thinking ? <ThinkingBlock key={group.key} text={group.text} streaming={item.streaming} />
@@ -134,6 +181,7 @@ export function AssistantMessage({ item, codeFontSize, collapseToolGroups, cwd }
               tool={group.tool}
               info={group.info}
               codeFontSize={codeFontSize}
+              onOpenTranscript={onOpenSubagent}
             />
           )
         }

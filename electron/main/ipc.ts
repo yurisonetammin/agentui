@@ -10,6 +10,8 @@ import {
   type GitCommitSuggestion,
   type GitPrCreateInput,
 } from '@shared/git-pr'
+import { normalizeCustomThemeList } from '@shared/custom-theme'
+import { normalizeThreadTags } from '@shared/session-meta'
 import { normalizeAppearance, normalizeConversation, normalizeHarnessDefaults, type AppearanceSettings, type ConversationSettings, type HarnessDefaults } from '@shared/settings'
 import {
   HARNESS_IDS,
@@ -43,6 +45,7 @@ import type { SessionSearchService } from './sessions/search-index'
 import type { StateStore } from './store'
 import type { TerminalService } from './terminal-service'
 import type { UsageService } from './usage-service'
+import type { WallpaperService } from './wallpaper-service'
 import type { WorkspaceBrowserService } from './workspace-browser'
 import type { WorkspaceFileService } from './workspace-files'
 
@@ -65,12 +68,13 @@ export function registerIpcHandlers(deps: {
   runtimeManager: RuntimeManager
   sessionSearch: SessionSearchService
   scheduleService: ScheduleService
+  wallpaper: WallpaperService
   onAppearanceChanged?: (appearance: AppearanceSettings) => void
 }): void {
   const {
     getWindow, store, discovery, models, git, workspaceFiles, workspaceBrowser,
     browserCompanion, browserWindow, engineMcp, enginePackages, engineSkills, usage, terminal, herdr, runtimeManager,
-    sessionSearch, scheduleService, onAppearanceChanged,
+    sessionSearch, scheduleService, wallpaper, onAppearanceChanged,
   } = deps
   const pendingPathUpdates = new Map<HarnessId, symbol>()
 
@@ -133,14 +137,43 @@ export function registerIpcHandlers(deps: {
 
   ipcMain.handle('settings:setAppearance', (_e, patch: Partial<AppearanceSettings>) => {
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('无效的外观设置')
+    const strictThemes = patch.customThemes === undefined ? null : normalizeCustomThemeList(patch.customThemes)
+    if (patch.customThemes !== undefined && !strictThemes) throw new Error('无效的外观设置')
     const appearance = normalizeAppearance({ ...store.snapshot().appearance, ...patch })
-    if (Object.entries(patch).some(([key, value]) => appearance[key as keyof AppearanceSettings] !== value)) {
+    const coerced = Object.entries(patch).some(([key, value]) => {
+      if (key === 'customThemes') return false
+      return appearance[key as keyof AppearanceSettings] !== value
+    })
+    if (coerced) throw new Error('无效的外观设置')
+    if (strictThemes && JSON.stringify(strictThemes) !== JSON.stringify(appearance.customThemes)) {
       throw new Error('无效的外观设置')
     }
     store.mutate((draft) => { draft.appearance = appearance })
     nativeTheme.themeSource = appearance.theme
     onAppearanceChanged?.(appearance)
     return appearance
+  })
+
+  ipcMain.handle('appearance:getWallpaper', () => wallpaper.get())
+
+  ipcMain.handle('appearance:pickWallpaper', async () => {
+    const win = getWindow()
+    const options: Electron.OpenDialogOptions = {
+      title: '选择自定义壁纸图片',
+      properties: ['openFile'],
+      filters: [{ name: '图片文件', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'avif'] }],
+    }
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+    if (result.canceled || !result.filePaths[0]) return null
+    return wallpaper.importFile(result.filePaths[0])
+  })
+
+  ipcMain.handle('appearance:setWallpaperData', (_e, input: import('@shared/types').SetCustomWallpaperInput) => {
+    return wallpaper.saveData(input)
+  })
+
+  ipcMain.handle('appearance:clearWallpaper', () => {
+    wallpaper.clear()
   })
 
   ipcMain.handle('settings:setConversation', (_e, patch: Partial<ConversationSettings>) => {
@@ -342,7 +375,7 @@ export function registerIpcHandlers(deps: {
     })
   })
 
-  ipcMain.handle('threads:updateMeta', (_e, threadId: string, patch: Partial<Pick<ThreadEntry, 'title' | 'harness' | 'modelProvider' | 'modelId' | 'thinkingLevel'>>) => {
+  ipcMain.handle('threads:updateMeta', (_e, threadId: string, patch: Partial<Pick<ThreadEntry, 'title' | 'harness' | 'modelProvider' | 'modelId' | 'thinkingLevel' | 'tags' | 'pinned' | 'archived'>>) => {
     let updated: ThreadEntry | undefined
     store.mutate((draft) => {
       const target = draft.threads.find((t) => t.id === threadId)
@@ -359,6 +392,9 @@ export function registerIpcHandlers(deps: {
       if (patch.modelProvider !== undefined) target.modelProvider = patch.modelProvider
       if (patch.modelId !== undefined) target.modelId = patch.modelId
       if (patch.thinkingLevel !== undefined) target.thinkingLevel = patch.thinkingLevel
+      if (patch.tags !== undefined) target.tags = normalizeThreadTags(patch.tags)
+      if (typeof patch.pinned === 'boolean') target.pinned = patch.pinned
+      if (typeof patch.archived === 'boolean') target.archived = patch.archived
       target.updatedAt = Date.now()
       updated = structuredClone(target)
     })
