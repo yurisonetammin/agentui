@@ -5,6 +5,7 @@
 - 开发者与 Agent 协作约定：[AGENTS.md](AGENTS.md)
 - 开发进度与版本变更日志：[docs/STATUS.md](docs/STATUS.md)
 - 分阶段产品路线图：[docs/PLAN.md](docs/PLAN.md)
+- 开源许可 [MIT](LICENSE)
 
 ---
 

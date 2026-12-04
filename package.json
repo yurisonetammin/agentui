@@ -4,6 +4,7 @@
   "private": true,
   "description": "Multi-harness coding agent desktop workspace for Pi, OMP, Prime Agent, Claude Code, Codex, ACP and dsh",
   "author": "AgentUI",
+  "license": "MIT",
   "main": "./out/main/index.js",
   "type": "module",
   "scripts": {
