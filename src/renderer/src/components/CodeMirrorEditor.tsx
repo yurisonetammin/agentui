@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import { basicSetup, EditorView } from 'codemirror'
 import { Compartment, EditorState, type Extension } from '@codemirror/state'
 import { keymap } from '@codemirror/view'
@@ -98,15 +98,11 @@ function languageExtensionFor(filePath: string, language?: string): Extension[] 
   return []
 }
 
-export function CodeMirrorEditor({
-  filePath,
-  language,
-  value,
-  readOnly = false,
-  onChange,
-  onSave,
-  onSelectionChange,
-}: {
+export interface CodeMirrorEditorHandle {
+  focus: () => void
+}
+
+export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, {
   filePath: string
   language?: string
   value: string
@@ -114,7 +110,15 @@ export function CodeMirrorEditor({
   onChange: (next: string) => void
   onSave?: () => void
   onSelectionChange?: (range: CodeSelectionRange | null) => void
-}) {
+}>(function CodeMirrorEditor({
+  filePath,
+  language,
+  value,
+  readOnly = false,
+  onChange,
+  onSave,
+  onSelectionChange,
+}, ref) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const viewRef = useRef<EditorView | null>(null)
   const readOnlyCompRef = useRef(new Compartment())
@@ -126,6 +130,10 @@ export function CodeMirrorEditor({
   onChangeRef.current = onChange
   onSaveRef.current = onSave
   onSelectionRef.current = onSelectionChange
+
+  useImperativeHandle(ref, () => ({
+    focus: () => viewRef.current?.focus(),
+  }), [])
 
   useEffect(() => {
     const host = hostRef.current
@@ -204,4 +212,4 @@ export function CodeMirrorEditor({
   }, [value])
 
   return <div ref={hostRef} className="cm-editor-host" />
-}
+})

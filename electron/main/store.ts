@@ -45,7 +45,14 @@ export class StateStore {
             }))
           : [],
         threads: Array.isArray(raw.threads)
-          ? raw.threads.map((t) => normalizeStoredThread(t))
+          ? raw.threads.map((t) => {
+              const thread = normalizeStoredThread(t)
+              if (typeof t.taskStartedAt === 'number' && t.taskStartedAt > 0) {
+                thread.status = 'disconnected'
+                thread.lastError = '上次退出时任务尚未结束，未自动重发'
+              }
+              return thread
+            })
           : [],
         customBinaryPaths: raw.customBinaryPaths && typeof raw.customBinaryPaths === 'object' ? raw.customBinaryPaths : {},
         appearance: normalizeAppearance(raw.appearance),

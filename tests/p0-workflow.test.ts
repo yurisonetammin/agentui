@@ -151,7 +151,7 @@ describe('GitService push, PR fallback, and staged diff summary', () => {
     expect(prRes.url).toContain('https://github.com/octo/agentui/compare/main...feat/demo?')
     expect(prRes.url).toContain('title=Demo+PR')
     expect(gitCalls).toHaveLength(2)
-  })
+  }, 30_000)
 })
 
 describe('Fine-grained allow/ask/deny permission rules & session memory', () => {

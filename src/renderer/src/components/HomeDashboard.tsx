@@ -1,7 +1,6 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import '../home.css'
 import {
-  Activity,
   AlertCircle,
   ArrowRight,
   CheckCircle2,
@@ -20,9 +19,12 @@ import {
   Plus,
   Search,
   Settings2,
+  Shield,
   ShieldAlert,
   Sparkles,
 } from 'lucide-react'
+import { buildTaskCenter } from '@shared/task-center'
+import type { StudioSection } from './StudioPanels'
 import {
   HARNESS_LABELS,
   type ExtensionUiRequest,
@@ -39,6 +41,7 @@ export interface HomeDashboardProps {
   threads: ThreadEntry[]
   activeProjectId: string | null
   pendingUiQueue: ExtensionUiRequest[]
+  progress?: Record<string, string | null>
   gitStatus: GitStatusSummary | null
   onOpenProject: (projectId: string) => void
   onNewThread: (projectId: string, harness: HarnessId) => void
@@ -46,16 +49,15 @@ export interface HomeDashboardProps {
   onAddProject: () => void
   onOpenSettings: () => void
   onOpenPalette: () => void
+  onOpenStudio?: (section: StudioSection) => void
+  onStopThread?: (threadId: string) => void
+  onRetryThread?: (threadId: string) => void
+  usageState?: string | null
+  timelines?: Readonly<Record<string, import('@shared/types').TimelineItem[] | undefined>>
   continueThread?: { id: string; title: string } | null
   usageSummary?: { totalTokens: number; costLabel: string; activeDays: number } | null
   linkedPr?: { number: number; title: string; url: string; state: string } | null
   onboarding?: { enginesReady: boolean; modelReady: boolean; hasProject: boolean; hasThread: boolean } | null
-}
-
-interface WaitingTask {
-  id: string
-  thread: ThreadEntry | null
-  requests: ExtensionUiRequest[]
 }
 
 const RUNNING_STATUSES = new Set<ThreadRunStatus>(['starting', 'streaming', 'compacting'])
@@ -94,6 +96,7 @@ export function HomeDashboard({
   threads,
   activeProjectId,
   pendingUiQueue,
+  progress,
   gitStatus,
   onOpenProject,
   onNewThread,
@@ -101,8 +104,13 @@ export function HomeDashboard({
   onAddProject,
   onOpenSettings,
   onOpenPalette,
+  onOpenStudio,
+  onStopThread,
+  onRetryThread,
+  timelines,
   continueThread = null,
   usageSummary = null,
+  usageState,
   linkedPr = null,
   onboarding = null,
 }: HomeDashboardProps) {
@@ -123,44 +131,33 @@ export function HomeDashboard({
     for (const thread of threads) counts.set(thread.projectId, (counts.get(thread.projectId) ?? 0) + 1)
     return counts
   }, [threads])
-  const runningThreads = useMemo(
-    () => threads.filter((thread) => RUNNING_STATUSES.has(thread.status)).sort((a, b) => b.updatedAt - a.updatedAt),
-    [threads],
+  const [projectFilter, setProjectFilter] = useState('')
+  const [engineFilter, setEngineFilter] = useState('')
+  const [statusFilter, setStatusFilter] = useState('')
+  const [expanded, setExpanded] = useState(false)
+  const taskItems = useMemo(
+    () => buildTaskCenter({ threads, projects, pending: pendingUiQueue, timelines })
+      .filter((task) => task.kind !== 'completed' || task.outcome === 'success'),
+    [threads, projects, pendingUiQueue, timelines],
   )
-  const waitingTasks = useMemo(() => {
-    const requestsByThread = new Map<string, ExtensionUiRequest[]>()
-    for (const request of pendingUiQueue) {
-      if (request.dismissed) continue
-      const requests = requestsByThread.get(request.threadId) ?? []
-      requests.push(request)
-      requestsByThread.set(request.threadId, requests)
-    }
-    const tasks: WaitingTask[] = []
-    for (const thread of threads) {
-      if (thread.status !== 'waiting_ui' && !requestsByThread.has(thread.id)) continue
-      tasks.push({ id: thread.id, thread, requests: requestsByThread.get(thread.id) ?? [] })
-      requestsByThread.delete(thread.id)
-    }
-    for (const [threadId, requests] of requestsByThread) {
-      tasks.push({ id: threadId, thread: null, requests })
-    }
-    return tasks.sort((a, b) => (b.thread?.updatedAt ?? 0) - (a.thread?.updatedAt ?? 0))
-  }, [threads, pendingUiQueue])
+  const [now, setNow] = useState(Date.now)
+  const hasLive = taskItems.some(item => item.kind === 'running' || item.kind === 'waiting')
+  useEffect(() => {
+    if (!hasLive) return
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [hasLive])
+  const filtered = taskItems.filter((task) => (!projectFilter || task.projectId === projectFilter) &&
+    (!engineFilter || task.harness === engineFilter) && (!statusFilter || task.kind === statusFilter))
   const recentThreads = useMemo(
-    () => [...threads].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 6),
-    [threads],
+    () => threads.filter((t) => !activeProject || t.projectId === activeProject.id).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 6),
+    [threads, activeProject],
   )
   const newThreadTarget = activeProject ?? recentProjects[0] ?? null
   const changedFiles = gitStatus?.isRepo ? gitStatus.changes : []
   const stagedCount = changedFiles.filter((change) => change.staged).length
   const unstagedCount = changedFiles.filter((change) => !change.staged && !change.untracked).length
   const untrackedCount = changedFiles.filter((change) => change.untracked).length
-  const pendingRequestCount = waitingTasks.reduce((total, task) => total + task.requests.length, 0)
-  const highRiskCount = waitingTasks.reduce(
-    (total, task) => total + task.requests.filter((request) => request.risk?.level === 'high').length,
-    0,
-  )
-
   function startNewThread() {
     if (!newThreadTarget) return
     onNewThread(newThreadTarget.id, newThreadTarget.defaultHarness)
@@ -169,200 +166,109 @@ export function HomeDashboard({
   return (
     <main className="home-dashboard" aria-labelledby="home-welcome-title">
       <div className="home-dashboard-inner">
-        <section className="home-hero" aria-labelledby="home-welcome-title">
-          <div className="home-hero-glow" aria-hidden="true" />
-          <div className="home-hero-copy">
-            <div className="home-eyebrow">
-              <span className="home-eyebrow-icon"><LayoutDashboard size={14} aria-hidden="true" /></span>
-              <span>AgentUI · 首页 / 任务中心</span>
-            </div>
-            <h1 id="home-welcome-title">欢迎回来，<span>继续推进你的项目。</span></h1>
-            <p>在一个工作台里掌握任务、会话与代码变更。</p>
-            <div className="home-hero-actions">
-              <button type="button" className="home-button home-button-primary" onClick={projects.length === 0 ? onAddProject : startNewThread}>
-                {projects.length === 0 ? <FolderPlus size={16} aria-hidden="true" /> : <Plus size={16} aria-hidden="true" />}
-                {projects.length === 0 ? '添加第一个项目' : '新建会话'}
-                <ArrowRight size={15} aria-hidden="true" />
-              </button>
-              {continueThread && (
-                <button type="button" className="home-button home-button-secondary" onClick={() => onOpenThread(continueThread.id)}>
-                  <Clock3 size={15} aria-hidden="true" />
-                  <span>继续「{continueThread.title}」</span>
-                </button>
-              )}
-              <button type="button" className="home-button home-button-secondary" onClick={onOpenPalette}>
-                <Search size={15} aria-hidden="true" />
-                <span>命令面板</span>
-                <kbd>Ctrl K</kbd>
-              </button>
-            </div>
+        <header className="home-titlebar">
+          <div>
+            <h1 id="home-welcome-title">
+              {projects.length === 0 ? '打开项目' : recentThreads.length === 0 ? '创建第一个任务' : '继续工作'}
+            </h1>
+            <p title={activeProject?.path}>
+              {projects.length === 0
+                ? '先打开本地目录，或去设置里连接引擎。'
+                : activeProject
+                  ? `${activeProject.name}${gitStatus == null ? '' : gitStatus.isRepo ? ` · ${gitStatus.branch ?? '无分支'}` : ' · 不是 Git 仓库，对话仍可使用'}`
+                  : '选择一个项目后即可开始。'}
+            </p>
           </div>
-          <div className="home-hero-project">
-            <span className="home-hero-project-label">当前项目</span>
-            {activeProject ? (
-              <button type="button" className="home-current-project" onClick={() => onOpenProject(activeProject.id)}>
-                <span className="home-current-project-icon"><FolderGit2 size={21} aria-hidden="true" /></span>
-                <span className="home-current-project-copy">
-                  <strong>{activeProject.name}</strong>
-                  <span title={activeProject.path}>{activeProject.path}</span>
-                </span>
-                <ChevronRight size={16} aria-hidden="true" />
+          <div className="home-hero-actions">
+            <button type="button" className="home-button home-button-primary" onClick={projects.length === 0 ? onAddProject : startNewThread}>
+              {projects.length === 0 ? '打开项目' : recentThreads.length === 0 ? '创建首个任务' : '新建会话'}
+            </button>
+            {continueThread && (
+              <button type="button" className="home-button home-button-secondary" onClick={() => onOpenThread(continueThread.id)}>
+                继续上次
               </button>
-            ) : (
-              <div className="home-current-project is-empty">
-                <span className="home-current-project-icon"><FolderGit2 size={21} aria-hidden="true" /></span>
-                <span className="home-current-project-copy">
-                  <strong>尚未选择项目</strong>
-                  <span>添加或打开项目后即可开始会话</span>
-                </span>
-              </div>
             )}
-            <div className="home-hero-project-foot">
-              <Sparkles size={13} aria-hidden="true" />
-              <span>{activeProject ? `默认引擎 · ${HARNESS_LABELS[activeProject.defaultHarness]}` : '你的工作区概览会显示在这里'}</span>
-            </div>
+            {onboarding && !onboarding.enginesReady && (
+              <button type="button" className="home-button home-button-secondary" onClick={onOpenSettings}>连接引擎</button>
+            )}
           </div>
-        </section>
-
-        {onboarding && !(onboarding.enginesReady && onboarding.modelReady && onboarding.hasProject && onboarding.hasThread) && (
-          <section className="home-onboarding" aria-label="新用户引导">
-            {([
-              ['检测引擎', onboarding.enginesReady],
-              ['配置模型', onboarding.modelReady],
-              ['打开项目', onboarding.hasProject],
-              ['发起任务', onboarding.hasThread],
-            ] as Array<[string, boolean]>).map(([label, done], index) => (
-              <span key={String(label)} className={done ? 'is-done' : ''}>
-                <strong>{index + 1}</strong>
-                {label}
-                {done ? <CheckCircle2 size={13} aria-label="已完成" /> : null}
-              </span>
-            ))}
-          </section>
+        </header>
+        {onOpenStudio && activeProject && (
+          <div className="home-hero-actions" style={{ marginBottom: 12 }}>
+            <button type="button" className="home-button home-button-secondary" onClick={() => onOpenStudio('verify')}><Shield size={14} aria-hidden="true" /> 验证</button>
+            <button type="button" className="home-button home-button-secondary" onClick={() => onOpenStudio('checkpoint')}><Clock3 size={14} aria-hidden="true" /> 检查点</button>
+            <button type="button" className="home-button home-button-secondary" onClick={() => onOpenStudio('memory')}><FileCode2 size={14} aria-hidden="true" /> 记忆</button>
+            <button type="button" className="home-button home-button-secondary" onClick={() => onOpenStudio('template')}><ListChecks size={14} aria-hidden="true" /> 模板</button>
+            <button type="button" className="home-button home-button-secondary" disabled={gitStatus != null && !gitStatus.isRepo} title={gitStatus != null && !gitStatus.isRepo ? '不是 Git 仓库，不能对比' : '同一任务的两个方案'} onClick={() => onOpenStudio('compare')}><GitCompareArrows size={14} aria-hidden="true" /> 对比</button>
+          </div>
         )}
-
-        <section className="home-overview" aria-label="工作区概览">
-          <article className="home-stat">
-            <span className="home-stat-icon"><FolderGit2 size={17} aria-hidden="true" /></span>
-            <div><strong>{projects.length}</strong><span>项目</span></div>
-            <small>{activeProject ? `当前 · ${activeProject.name}` : '添加项目开始工作'}</small>
-          </article>
-          <article className="home-stat is-running">
-            <span className="home-stat-icon"><Activity size={17} aria-hidden="true" /></span>
-            <div><strong>{runningThreads.length}</strong><span>运行中</span></div>
-            <small>{runningThreads.length > 0 ? '任务正在后台执行' : '所有任务均已空闲'}</small>
-          </article>
-          <article className="home-stat is-waiting">
-            <span className="home-stat-icon"><ListChecks size={17} aria-hidden="true" /></span>
-            <div><strong>{waitingTasks.length}</strong><span>待审批</span></div>
-            <small>{highRiskCount > 0 ? `${highRiskCount} 项高风险请求` : pendingRequestCount > 0 ? `${pendingRequestCount} 项请求等待处理` : '没有待处理审批'}</small>
-          </article>
-          <article className="home-stat is-git">
-            <span className="home-stat-icon"><GitCompareArrows size={17} aria-hidden="true" /></span>
-            <div><strong>{changedFiles.length}</strong><span>Git 变更</span></div>
-            <small>{gitStatus?.isRepo ? gitStatus.branch ?? '游离 HEAD' : '尚未选择 Git 仓库'}</small>
-          </article>
-        </section>
-
         <div className="home-content-grid">
           <div className="home-main-column">
-            <section className="home-panel home-tasks-panel" aria-labelledby="home-tasks-title">
+            {taskItems.length > 0 && <section className="home-panel home-tasks-panel" aria-labelledby="home-tasks-title">
               <header className="home-panel-header">
                 <div className="home-panel-heading">
                   <span className="home-section-icon"><ListChecks size={18} aria-hidden="true" /></span>
-                  <div>
-                    <h2 id="home-tasks-title">任务中心</h2>
-                    <p>集中处理运行中的会话与审批请求</p>
-                  </div>
+                  <h2 id="home-tasks-title">任务中心</h2>
                 </div>
-                <span className="home-count-badge">{runningThreads.length + waitingTasks.length}</span>
+                <span className="home-count-badge">{filtered.length}</span>
               </header>
-
-              <div className="home-task-groups">
-                <section className="home-task-group" aria-labelledby="home-waiting-title">
-                  <div className="home-group-heading">
-                    <h3 id="home-waiting-title"><AlertCircle size={14} aria-hidden="true" />待审批 / 待输入</h3>
-                    <span>{waitingTasks.length}</span>
-                  </div>
-                  {waitingTasks.length > 0 ? (
-                    <div className="home-task-list">
-                      {waitingTasks.map((task) => {
-                        const request = task.requests[0]
-                        const projectName = task.thread ? projectNameById.get(task.thread.projectId) : undefined
-                        const highRisk = task.requests.some((item) => item.risk?.level === 'high')
-                        return (
-                          <button
-                            type="button"
-                            key={task.id}
-                            className="home-task-item is-waiting"
-                            disabled={!task.thread}
-                            onClick={() => task.thread && onOpenThread(task.thread.id)}
-                            title={task.thread ? `打开「${task.thread.title}」处理请求` : '对应会话已不可用'}
-                          >
-                            <span className="home-task-icon"><AlertCircle size={16} aria-hidden="true" /></span>
-                            <span className="home-task-copy">
-                              <span className="home-task-title">{task.thread?.title ?? request?.title ?? '待处理请求'}</span>
-                              <span className="home-task-detail">{request?.message || request?.title || '等待界面响应'}</span>
-                              <span className="home-task-meta">
-                                {projectName && <span>{projectName}</span>}
-                                {task.thread && <span>{HARNESS_LABELS[task.thread.harness]}</span>}
-                                <span>{request ? REQUEST_LABELS[request.method] : '等待处理'}</span>
-                                {task.requests.length > 1 && <span>{task.requests.length} 项请求</span>}
-                              </span>
-                            </span>
-                            {highRisk && <span className="home-risk-badge"><ShieldAlert size={12} aria-hidden="true" />高风险</span>}
-                            <ChevronRight size={15} className="home-task-arrow" aria-hidden="true" />
-                          </button>
-                        )
-                      })}
-                    </div>
-                  ) : (
-                    <div className="home-inline-empty is-success">
-                      <CheckCircle2 size={17} aria-hidden="true" />
-                      <span>暂无待审批任务，所有请求都已处理。</span>
-                    </div>
-                  )}
-                </section>
-
-                <section className="home-task-group" aria-labelledby="home-running-title">
-                  <div className="home-group-heading">
-                    <h3 id="home-running-title"><Activity size={14} aria-hidden="true" />运行中</h3>
-                    <span>{runningThreads.length}</span>
-                  </div>
-                  {runningThreads.length > 0 ? (
-                    <div className="home-task-list">
-                      {runningThreads.map((thread) => (
-                        <button
-                          type="button"
-                          key={thread.id}
-                          className="home-task-item is-running"
-                          onClick={() => onOpenThread(thread.id)}
-                          title={`打开「${thread.title}」查看运行状态`}
-                        >
-                          <span className="home-task-icon"><Loader2 size={16} className="home-spin" aria-hidden="true" /></span>
-                          <span className="home-task-copy">
-                            <span className="home-task-title">{thread.title}</span>
-                            <span className="home-task-detail">{RUNNING_LABELS[thread.status] ?? '任务正在执行'}</span>
-                            <span className="home-task-meta">
-                              <span>{projectNameById.get(thread.projectId) ?? '未知项目'}</span>
-                              <span>{HARNESS_LABELS[thread.harness]}</span>
-                              {thread.worktreeBranch && <span>{thread.worktreeBranch}</span>}
-                            </span>
-                          </span>
-                          <ChevronRight size={15} className="home-task-arrow" aria-hidden="true" />
-                        </button>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="home-inline-empty">
-                      <Clock3 size={17} aria-hidden="true" />
-                      <span>当前没有运行中的任务。</span>
-                    </div>
-                  )}
-                </section>
+              <div className="home-task-filters">
+                <select aria-label="筛选项目" value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)}>
+                  <option value="">全部项目</option>
+                  {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+                <select aria-label="筛选引擎" value={engineFilter} onChange={(e) => setEngineFilter(e.target.value)}>
+                  <option value="">全部引擎</option>
+                  {Object.entries(HARNESS_LABELS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                </select>
+                <select aria-label="筛选状态" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+                  <option value="">全部状态</option>
+                  <option value="waiting">待处理</option><option value="running">运行中</option>
+                  <option value="interrupted">已中断</option><option value="completed">已结束</option>
+                </select>
               </div>
-            </section>
-            <section className="home-panel" aria-labelledby="home-recent-threads-title">
+              {(projectFilter || engineFilter || statusFilter) && <button type="button" className="btn-small" onClick={() => {
+                setProjectFilter('')
+                setEngineFilter('')
+                setStatusFilter('')
+                setExpanded(false)
+              }}>清空筛选</button>}
+              <div className="home-task-list">
+                {!filtered.length && <p>没有符合条件的任务</p>}
+                {filtered.slice(0, expanded ? undefined : 8).map((task) => {
+                  const requests = pendingUiQueue.filter((r) => !r.dismissed && r.threadId === task.threadId)
+                  const request = requests[0]
+                  const active = task.kind === 'running' || task.kind === 'waiting'
+                  const status = task.kind === 'waiting' ? (request ? REQUEST_LABELS[request.method] : '待处理')
+                    : task.kind === 'running' ? RUNNING_LABELS[task.status] : task.kind === 'completed' ? '已结束' : '已中断'
+                  const start = threads.find(t => t.id === task.threadId)?.taskStartedAt
+                  const detail = request?.message || request?.title || (active && progress?.[task.threadId]) || task.detail
+                  return <div key={task.threadId} className="home-task-row">
+                    <button type="button" className={`home-task-item is-${task.kind}`}
+                      onClick={() => onOpenThread(task.threadId)} title={`${task.title} · ${detail}`}>
+                      <span className="home-task-icon">{task.kind === 'running' ? <Loader2 size={16} className="home-spin" />
+                        : task.kind === 'completed' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}</span>
+                      <span className="home-task-copy">
+                        <span className="home-task-title">{task.title}</span>
+                        <span className="home-task-detail">{detail}</span>
+                        <span className="home-task-meta">
+                          <span>{task.projectName}</span><span>{HARNESS_LABELS[task.harness]}</span><span>{status}</span>
+                          {requests.length > 0 && <span>{requests.length} 项请求</span>}
+                          {active && start ? <span>已用 {Math.max(0, Math.floor((now - start) / 1000))} 秒</span>
+                            : <span>{formatRelativeTime(task.updatedAt)}更新</span>}
+                        </span>
+                      </span>
+                      {requests.some((r) => r.risk?.level === 'high') && <span className="home-risk-badge"><ShieldAlert size={12} />高风险</span>}
+                      <ChevronRight size={15} className="home-task-arrow" />
+                    </button>
+                    {active && onStopThread && <button type="button" className="btn-small" onClick={() => onStopThread(task.threadId)}>停止</button>}
+                    {task.kind === 'interrupted' && onRetryThread && <button type="button" className="btn-small" onClick={() => onRetryThread(task.threadId)}>重试</button>}
+                  </div>
+                })}
+                {filtered.length > 8 && <button type="button" className="btn-small" onClick={() => setExpanded(!expanded)}>{expanded ? '收起' : '查看全部'}</button>}
+              </div>
+            </section>}
+            {projects.length > 0 && <section className="home-panel" aria-labelledby="home-recent-threads-title">
               <header className="home-panel-header">
                 <div className="home-panel-heading">
                   <span className="home-section-icon"><MessageSquarePlus size={18} aria-hidden="true" /></span>
@@ -414,10 +320,10 @@ export function HomeDashboard({
                   </button>
                 </div>
               )}
-            </section>
+            </section>}
           </div>
           <aside className="home-side-column" aria-label="项目与工作区">
-            <section className="home-panel" aria-labelledby="home-projects-title">
+            {projects.length > 0 && <section className="home-panel" aria-labelledby="home-projects-title">
               <header className="home-panel-header">
                 <div className="home-panel-heading">
                   <span className="home-section-icon"><FolderGit2 size={18} aria-hidden="true" /></span>
@@ -426,11 +332,10 @@ export function HomeDashboard({
                     <p>按最近活动排序</p>
                   </div>
                 </div>
-                <button type="button" className="home-icon-button" onClick={onAddProject} aria-label="添加项目" title="添加项目">
+                {projects.length > 0 && <button type="button" className="home-icon-button" onClick={onAddProject} aria-label="添加项目" title="添加项目">
                   <FolderPlus size={16} aria-hidden="true" />
-                </button>
+                </button>}
               </header>
-              {recentProjects.length > 0 ? (
                 <div className="home-project-list">
                   {recentProjects.map((project) => (
                     <article key={project.id} className={`home-project-item${activeProjectId === project.id ? ' is-active' : ''}`}>
@@ -460,18 +365,8 @@ export function HomeDashboard({
                     </article>
                   ))}
                 </div>
-              ) : (
-                <div className="home-empty-state is-compact">
-                  <span className="home-empty-icon"><FolderPlus size={23} aria-hidden="true" /></span>
-                  <h3>添加你的第一个项目</h3>
-                  <p>导入本地代码仓库，开始集中管理会话与变更。</p>
-                  <button type="button" className="home-button home-button-primary" onClick={onAddProject}>
-                    <FolderPlus size={15} aria-hidden="true" />添加项目
-                  </button>
-                </div>
-              )}
-            </section>
-            <section className="home-panel" aria-labelledby="home-git-title">
+            </section>}
+            {projects.length > 0 && <section className="home-panel" aria-labelledby="home-git-title">
               <header className="home-panel-header">
                 <div className="home-panel-heading">
                   <span className="home-section-icon"><GitCompareArrows size={18} aria-hidden="true" /></span>
@@ -486,15 +381,15 @@ export function HomeDashboard({
                   <GitBranch size={17} aria-hidden="true" />
                   <span>选择项目后查看 Git 变更摘要。</span>
                 </div>
+              ) : !gitStatus.isRepo ? (
+                <div className="home-inline-empty">
+                  <FolderGit2 size={17} aria-hidden="true" />
+                  <span>不是 Git 仓库，对话仍可使用</span>
+                </div>
               ) : gitStatus.error ? (
                 <div className="home-inline-empty is-error" role="status">
                   <AlertCircle size={17} aria-hidden="true" />
                   <span>{gitStatus.error}</span>
-                </div>
-              ) : !gitStatus.isRepo ? (
-                <div className="home-inline-empty">
-                  <FolderGit2 size={17} aria-hidden="true" />
-                  <span>当前目录不是 Git 仓库。</span>
                 </div>
               ) : (
                 <div className="home-git-content">
@@ -533,17 +428,14 @@ export function HomeDashboard({
                   )}
                 </div>
               )}
-            </section>
+            </section>}
 
-            {(usageSummary || linkedPr) && (
-              <section className="home-panel" aria-label="用量与关联 PR">
-                {usageSummary && (
-                  <div className="home-usage-row">
-                    <span><strong>{usageSummary.totalTokens.toLocaleString()}</strong> Token</span>
-                    <span><strong>{usageSummary.costLabel}</strong> 费用</span>
-                    <span><strong>{usageSummary.activeDays}</strong> 活跃天</span>
-                  </div>
-                )}
+            {activeProject && <section className="home-panel" aria-label="用量与关联 PR">
+                {usageState ? <span role="status">{usageState}</span> : <div className="home-usage-row">
+                  <span><strong>{usageSummary ? usageSummary.totalTokens.toLocaleString() : '未提供'}</strong> Token</span>
+                  <span><strong>{usageSummary?.costLabel || '未提供'}</strong> 费用{usageSummary?.costLabel === '0' ? '（真实为零）' : ''}</span>
+                  <span><strong>{usageSummary ? usageSummary.activeDays : '未提供'}</strong> 活跃天</span>
+                </div>}
                 {linkedPr && (
                   <a className="home-pr-link" href={linkedPr.url} target="_blank" rel="noreferrer">
                     <GitBranch size={14} aria-hidden="true" />
@@ -551,8 +443,7 @@ export function HomeDashboard({
                     <small>{linkedPr.state}</small>
                   </a>
                 )}
-              </section>
-            )}
+              </section>}
             <section className="home-panel" aria-labelledby="home-quick-title">
               <header className="home-panel-header">
                 <div className="home-panel-heading">
@@ -564,14 +455,14 @@ export function HomeDashboard({
                 </div>
               </header>
               <div className="home-quick-grid">
-                <button type="button" className="home-quick-action" onClick={onAddProject}>
+                {projects.length > 0 && <button type="button" className="home-quick-action" onClick={onAddProject}>
                   <span className="home-quick-icon"><FolderPlus size={17} aria-hidden="true" /></span>
                   <span><strong>添加项目</strong><small>导入本地工作区</small></span>
-                </button>
-                <button type="button" className="home-quick-action" disabled={!newThreadTarget} onClick={startNewThread}>
+                </button>}
+                {newThreadTarget && <button type="button" className="home-quick-action" onClick={startNewThread}>
                   <span className="home-quick-icon"><MessageSquarePlus size={17} aria-hidden="true" /></span>
                   <span><strong>新建会话</strong><small>{newThreadTarget ? HARNESS_LABELS[newThreadTarget.defaultHarness] : '请先添加项目'}</small></span>
-                </button>
+                </button>}
                 <button type="button" className="home-quick-action" onClick={onOpenPalette}>
                   <span className="home-quick-icon"><Search size={17} aria-hidden="true" /></span>
                   <span><strong>命令面板</strong><small>搜索会话与功能</small></span>

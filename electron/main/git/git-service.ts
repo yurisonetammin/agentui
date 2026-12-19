@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import {
@@ -17,6 +18,7 @@ import {
   resolveGitExecutable,
   restrictedGitEnvironment,
   runProcess,
+  killProcessTree,
 } from '../process-utils'
 
 export interface GitTurnCapture {
@@ -154,6 +156,8 @@ export class GitService {
         worktrees,
       }
     } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      const notRepo = /not a git repository/i.test(message)
       return {
         isRepo: false,
         branch: null,
@@ -161,8 +165,122 @@ export class GitService {
         behind: 0,
         changes: [],
         worktrees: [],
-        error: err instanceof Error ? err.message : String(err),
+        error: notRepo ? undefined : message,
       }
+    }
+  }
+
+  async revParse(cwd: string, rev = 'HEAD'): Promise<string | null> {
+    try {
+      return (await this.execGit(cwd, ['rev-parse', '--verify', rev])).trim()
+    } catch {
+      return null
+    }
+  }
+
+  async diffFrom(cwd: string, fromRev: string): Promise<string> {
+    return this.execGit(cwd, ['diff', '--no-color', '--find-renames', fromRev]).catch(() => '')
+  }
+
+  async diffNumstat(cwd: string, fromRev: string): Promise<{ path: string; added: number; removed: number }[]> {
+    const output = await this.execGit(cwd, ['diff', '--numstat', '--find-renames', fromRev]).catch(() => '')
+    return output.split('\n').map((line) => line.trim()).filter(Boolean).flatMap((line) => {
+      const [added, removed, path] = line.split('\t')
+      if (!path) return []
+      return [{
+        path: path.replace(/\\/g, '/'),
+        added: added === '-' ? 0 : Number(added) || 0,
+        removed: removed === '-' ? 0 : Number(removed) || 0,
+      }]
+    })
+  }
+
+  async diffNameStatus(cwd: string, fromRev: string): Promise<{ status: string; path: string }[]> {
+    const output = await this.execGit(cwd, ['diff', '--name-status', '--find-renames', fromRev])
+    return output.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+      const [status, path] = line.split('\t')
+      return { status: status ?? '', path: (path ?? '').replace(/\\/g, '/') }
+    }).filter((item) => item.path)
+  }
+
+  async listTracked(cwd: string): Promise<string[]> {
+    const output = await this.execGit(cwd, ['ls-files', '-z'])
+    return output.split('\0').filter(Boolean).map((path) => path.replace(/\\/g, '/'))
+  }
+
+  /** Index entries (`git ls-files --stage -z`): mode, blob id, stage and path of everything staged. */
+  async indexEntries(cwd: string): Promise<Array<{ mode: string; oid: string; stage: string; path: string }>> {
+    const output = await this.execGit(cwd, ['ls-files', '--stage', '-z'])
+    return output.split('\0').filter(Boolean).flatMap((entry) => {
+      const tab = entry.indexOf('\t')
+      if (tab === -1) return []
+      const [mode, oid, stage] = entry.slice(0, tab).split(' ')
+      if (!mode || !oid || !stage) return []
+      return [{ mode, oid, stage, path: entry.slice(tab + 1).replace(/\\/g, '/') }]
+    })
+  }
+
+  /** Name/status of everything that differs between a commit and the working tree, NUL separated so renames keep both ends and no path is ever quoted or split. */
+  async diffNameStatusZ(cwd: string, fromRev: string): Promise<NameStatusEntry[]> {
+    const output = await this.execGit(cwd, ['diff', '--name-status', '--find-renames', '--find-copies', '-z', '--no-ext-diff', '--no-textconv', fromRev])
+    return parseNameStatusZ(output)
+  }
+
+  async diffNumstatZ(cwd: string, fromRev: string): Promise<NumstatEntry[]> {
+    const output = await this.execGit(cwd, ['diff', '--numstat', '--find-renames', '--find-copies', '-z', '--no-ext-diff', '--no-textconv', fromRev])
+    return parseNumstatZ(output)
+  }
+
+  /** Raw bytes of a file as stored in a commit (binary safe); null when the path is not in that commit. */
+  async showFileBytes(cwd: string, rev: string, filePath: string): Promise<Buffer | null> {
+    const spec = `${rev}:${filePath.replace(/\\/g, '/')}`
+    if (/[\0\r\n]/.test(spec) || spec.startsWith('-')) return null
+    return new Promise((resolve, reject) => {
+      const child = spawn(this.gitExe, ['cat-file', 'blob', spec], {
+        cwd,
+        env: restrictedGitEnvironment(),
+        shell: false,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+      const chunks: Buffer[] = []
+      let size = 0
+      let failed = false
+      const limit = 256 * 1024 * 1024
+      child.stdout.on('data', (chunk: Buffer) => {
+        size += chunk.length
+        if (size > limit) {
+          failed = true
+          void killProcessTree(child.pid!)
+          return
+        }
+        chunks.push(chunk)
+      })
+      child.once('error', reject)
+      child.once('close', (code) => {
+        if (failed || code !== 0) resolve(null)
+        else resolve(Buffer.concat(chunks))
+      })
+    })
+  }
+
+  /** Delete one of the branches this application created for a comparison; any other name is refused. */
+  async deleteComparisonBranch(cwd: string, branch: string): Promise<void> {
+    if (!branch.startsWith('agentui-compare-') || /[\s~^:?*[\]\\]/.test(branch)) throw new Error('只删除本应用为对比创建的分支')
+    await this.execGit(cwd, ['branch', '-D', branch])
+  }
+
+  async listUntracked(cwd: string): Promise<string[]> {
+    const output = await this.execGit(cwd, ['ls-files', '--others', '--exclude-standard', '-z'])
+    return output.split('\0').filter(Boolean).map((path) => path.replace(/\\/g, '/'))
+  }
+
+  async showFile(cwd: string, rev: string, filePath: string): Promise<string | null> {
+    const spec = `${rev}:${filePath.replace(/\\/g, '/')}`
+    try {
+      return await this.execGit(cwd, ['show', spec])
+    } catch {
+      return null
     }
   }
 
@@ -437,6 +555,69 @@ export class GitService {
     args.push(worktreePath)
     await this.execGit(repoPath, args)
   }
+
+  /** Forget worktree registrations whose directory (and .git file) no longer exists. Nothing on disk is deleted. */
+  async pruneWorktrees(repoPath: string): Promise<void> {
+    await this.execGit(repoPath, ['worktree', 'prune'])
+  }
+}
+
+export interface NameStatusEntry {
+  status: string
+  path: string
+  oldPath: string | null
+}
+
+export interface NumstatEntry {
+  path: string
+  oldPath: string | null
+  added: number | null
+  removed: number | null
+}
+
+/** Parse `git diff --name-status -z`: `<status>\0<path>\0`, and `<R|C>\0<old>\0<new>\0` for renames and copies. */
+export function parseNameStatusZ(output: string): NameStatusEntry[] {
+  const tokens = output.split('\0')
+  const entries: NameStatusEntry[] = []
+  for (let index = 0; index < tokens.length; index += 1) {
+    const status = tokens[index] ?? ''
+    if (!status) continue
+    const kind = status[0]
+    if (kind === 'R' || kind === 'C') {
+      const oldPath = tokens[index + 1]
+      const path = tokens[index + 2]
+      index += 2
+      if (path) entries.push({ status, path: path.replace(/\\/g, '/'), oldPath: oldPath ? oldPath.replace(/\\/g, '/') : null })
+      continue
+    }
+    const path = tokens[index + 1]
+    index += 1
+    if (path) entries.push({ status, path: path.replace(/\\/g, '/'), oldPath: null })
+  }
+  return entries
+}
+
+/** Parse `git diff --numstat -z`: `<added>\t<removed>\t\0<path>\0`, renames carry `<old>\0<new>\0` after the tab. */
+export function parseNumstatZ(output: string): NumstatEntry[] {
+  const tokens = output.split('\0')
+  const entries: NumstatEntry[] = []
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index] ?? ''
+    const match = token.match(/^(\d+|-)\t(\d+|-)\t(.*)$/s)
+    if (!match) continue
+    const added = match[1] === '-' ? null : Number(match[1])
+    const removed = match[2] === '-' ? null : Number(match[2])
+    const rest = match[3]
+    if (rest) {
+      entries.push({ path: rest.replace(/\\/g, '/'), oldPath: null, added, removed })
+      continue
+    }
+    const oldPath = tokens[index + 1]
+    const path = tokens[index + 2]
+    index += 2
+    if (path) entries.push({ path: path.replace(/\\/g, '/'), oldPath: oldPath ? oldPath.replace(/\\/g, '/') : null, added, removed })
+  }
+  return entries
 }
 
 function parseTurnNumstat(output: string): GitTurnChanges {

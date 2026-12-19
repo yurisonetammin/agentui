@@ -115,3 +115,9 @@ export function saveProjectLayout(
   layouts[layoutStorageKey(projectId)] = normalizeProjectLayout(layout)
   storage.setItem(PROJECT_LAYOUT_STORAGE_KEY, serializeProjectLayouts(layouts))
 }
+
+export function removeProjectLayout(projectId: string, storage: LayoutStorage): void {
+  const layouts = readProjectLayouts(storage.getItem(PROJECT_LAYOUT_STORAGE_KEY))
+  delete layouts[layoutStorageKey(projectId)]
+  storage.setItem(PROJECT_LAYOUT_STORAGE_KEY, serializeProjectLayouts(layouts))
+}

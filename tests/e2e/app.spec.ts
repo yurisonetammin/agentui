@@ -56,6 +56,7 @@ async function launchIsolatedApp(): Promise<E2EContext> {
     statePath,
     JSON.stringify(
       {
+        activeProjectId: 'e2e-proj-1',
         projects: [
           {
             id: 'e2e-proj-1',
@@ -92,15 +93,34 @@ async function launchIsolatedApp(): Promise<E2EContext> {
     if (v !== undefined) env[k] = v
   }
   env.AGENTUI_STATE_PATH = statePath
+  // Never inherit dev server / node-mode switches from the launching shell: they break the real app.
   delete env.ELECTRON_RENDERER_URL
+  delete env.ELECTRON_RUN_AS_NODE
+  delete env.NODE_OPTIONS
+  const userDataDir = join(tempDir, 'user-data')
+  mkdirSync(userDataDir, { recursive: true })
+  const userDataArg = `--user-data-dir=${userDataDir}`
 
   const packagedExe = process.env.AGENTUI_E2E_EXECUTABLE?.trim()
-  const app = await electron.launch(
-    packagedExe
-      ? { executablePath: packagedExe, env }
-      : { executablePath: electronExecutable, args: [ROOT], env },
-  )
+  let app: ElectronApplication
+  try {
+    app = await electron.launch(
+      packagedExe
+        ? { executablePath: packagedExe, args: [userDataArg], env }
+        : { executablePath: electronExecutable, args: [ROOT, userDataArg], env },
+    )
+  } catch (error) {
+    rmSync(tempDir, { recursive: true, force: true })
+    throw error
+  }
 
+  if (packagedExe) {
+    const running = await app.evaluate(({ app }) => ({ path: process.execPath, packaged: app.isPackaged, version: app.getVersion() }))
+    expect(running.packaged).toBe(true)
+    expect(resolve(running.path).toLowerCase()).toBe(resolve(packagedExe).toLowerCase())
+    expect(running.version).toBe(require('./package.json').version)
+    console.log('[packaged]', running.version, running.path)
+  }
   const page = await app.firstWindow()
   const consoleErrors: string[] = []
   const pageErrors: string[] = []
@@ -111,19 +131,27 @@ async function launchIsolatedApp(): Promise<E2EContext> {
     pageErrors.push(err.message)
   })
 
-  await page.waitForLoadState('domcontentloaded')
-  await page.waitForSelector('.app-shell', { timeout: 20_000 })
+  try {
+    await page.waitForLoadState('domcontentloaded')
+    await page.waitForSelector('.app-shell', { timeout: 20_000 })
+    // The empty shell renders before hydration. Wait for this fixture's project and thread.
+    await page.locator('.thread-row', { hasText: 'E2E 初始会话' }).first().waitFor({ state: 'visible', timeout: 20_000 })
+  } catch (error) {
+    await app.close().catch(() => undefined)
+    rmSync(tempDir, { recursive: true, force: true })
+    throw error
+  }
   return { app, page, tempDir, projectDir, consoleErrors, pageErrors }
 }
 
 test.describe('AgentUI Electron E2E regression', () => {
   let ctx: E2EContext | null = null
 
-  test.beforeAll(async () => {
+  test.beforeEach(async () => {
     ctx = await launchIsolatedApp()
   })
 
-  test.afterAll(async () => {
+  test.afterEach(async () => {
     if (ctx) {
       await ctx.app.close().catch(() => undefined)
       rmSync(ctx.tempDir, { recursive: true, force: true })
@@ -275,7 +303,7 @@ test.describe('AgentUI Electron E2E regression', () => {
 
   test('persists fine-grained Allow/Ask/Deny permission rules and renders them in Settings', async () => {
     const { page } = ctx!
-    await page.locator('button[aria-label="设置"], button[title*="设置"]').first().click()
+    await page.getByRole('button', { name: '设置', exact: true }).click()
     await expect(page.locator('.settings-sidebar')).toBeVisible()
 
     const permNav = page.locator('.settings-sidebar button', { hasText: '项目与权限' }).first()
@@ -304,6 +332,8 @@ test.describe('AgentUI Electron E2E regression', () => {
 
   test('annotates a Diff line range and injects formatted review comment into Composer', async () => {
     const { page } = ctx!
+    await page.locator('.thread-row', { hasText: 'E2E 初始会话' }).first().click()
+    await expect(page.locator('.composer-textarea')).toBeVisible()
     const toolsMenu = page.locator('summary[aria-label="工作区工具"]')
     await toolsMenu.click()
     const changesBtn = page.locator('.tool-overflow-menu').getByRole('button', { name: '变更', exact: true })
@@ -340,6 +370,8 @@ test.describe('AgentUI Electron E2E regression', () => {
 
   test('edits and saves a workspace file with CodeMirror 6 and lists external editors', async () => {
     const { page, projectDir } = ctx!
+    await page.locator('.thread-row', { hasText: 'E2E 初始会话' }).first().click()
+    await expect(page.locator('.composer-textarea')).toBeVisible()
     await page.locator('summary[aria-label="工作区工具"]').click()
     const filesBtn = page.locator('.tool-overflow-menu').getByRole('button', { name: '文件', exact: true })
     await filesBtn.click()
@@ -356,10 +388,10 @@ test.describe('AgentUI Electron E2E regression', () => {
       const editors = await api.listExternalEditors()
       const orig = await api.readWorkspaceFile(cwd, 'src/index.ts')
       const updated = `${orig.content}// edited-via-p1\n`
-      await api.writeWorkspaceFile(cwd, 'src/index.ts', updated)
+      const saved = await api.writeWorkspaceFile(cwd, 'src/index.ts', updated, orig.revision ?? '')
       const reread = await api.readWorkspaceFile(cwd, 'src/index.ts')
       // Restore original content so git state stays clean for other tests
-      await api.writeWorkspaceFile(cwd, 'src/index.ts', orig.content)
+      await api.writeWorkspaceFile(cwd, 'src/index.ts', orig.content, saved.ok ? saved.revision : (reread.revision ?? ''))
       return {
         hasExplorer: editors.some((e) => e.id === 'explorer' && e.available),
         savedOk: reread.content.includes('edited-via-p1'),
@@ -389,7 +421,7 @@ test.describe('AgentUI Electron E2E regression', () => {
 
   test('creates, toggles, and deletes a Cron scheduled task in Settings', async () => {
     const { page } = ctx!
-    await page.locator('button[aria-label="设置"], button[title*="设置"]').first().click()
+    await page.getByRole('button', { name: '设置', exact: true }).click()
     await expect(page.locator('.settings-sidebar')).toBeVisible()
 
     const schedNav = page.locator('.settings-sidebar button', { hasText: '定时任务' }).first()
@@ -416,7 +448,7 @@ test.describe('AgentUI Electron E2E regression', () => {
 
   test('opens Settings page and navigates key sections cleanly', async () => {
     const { page } = ctx!
-    await page.locator('button[aria-label="设置"], button[title*="设置"]').first().click()
+    await page.getByRole('button', { name: '设置', exact: true }).click()
     await expect(page.locator('.settings-sidebar')).toBeVisible()
 
     for (const label of ['MCP 服务器', '插件', '技能', '定时任务', '使用情况', '浏览器', 'Herdr', '外观与布局']) {
@@ -431,7 +463,7 @@ test.describe('AgentUI Electron E2E regression', () => {
 
   test('switches color theme presets, preset/custom wallpapers, and real-time frosted glass sliders', async () => {
     const { page } = ctx!
-    await page.locator('button[aria-label="设置"], button[title*="设置"]').first().click()
+    await page.getByRole('button', { name: '设置', exact: true }).click()
     await expect(page.locator('.settings-sidebar')).toBeVisible()
 
     await page.locator('.settings-sidebar button', { hasText: '外观与布局' }).first().click()
@@ -583,7 +615,7 @@ test.describe('AgentUI Electron E2E regression', () => {
       await api.browserWindowShow()
     })
 
-    await expect.poll(() => app.windows().length).toBeGreaterThan(windowCountBefore)
+    await expect.poll(() => app.windows().some((win) => win.url().includes('browser.html'))).toBe(true)
     const browserWin = app.windows().find((w) => w.url().includes('browser.html'))
     expect(browserWin).toBeTruthy()
     await browserWin!.waitForLoadState('domcontentloaded')
@@ -624,5 +656,63 @@ test.describe('AgentUI Electron E2E regression', () => {
     await browserWin!.close()
     expect(ctx!.consoleErrors).toEqual([])
     expect(ctx!.pageErrors).toEqual([])
+  })
+
+  test('shows one search row and one permission entry at 1440x900', async () => {
+    const { app, page } = ctx!
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900)
+    })
+    await page.locator('.sidebar .thread-label').first().click()
+    const search = page.getByRole('button', { name: '搜索会话' })
+    await expect(search).toBeVisible()
+    const box = await search.boundingBox()
+    expect(box && box.height < 48).toBe(true)
+    await expect(page.getByRole('button', { name: '权限 写操作需审批，当前项目' })).toHaveCount(1)
+    await expect(page.locator('.trust-quick')).toHaveCount(0)
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
+    expect(overflow).toBe(true)
+  })
+
+  test('opens five workflow panels from the home page without sending a prompt', async () => {
+    const { page } = ctx!
+    await page.getByRole('button', { name: '首页', exact: true }).click()
+    const sections: Array<[string, string]> = [
+      ['验证', '项目验证'],
+      ['检查点', '回合检查点'],
+      ['记忆', '项目记忆'],
+      ['模板', '工作流模板'],
+      ['对比', '多引擎对比'],
+    ]
+    for (const [label, title] of sections) {
+      const opener = page.getByRole('button', { name: label, exact: true })
+      await opener.click()
+      const dialog = page.getByRole('dialog', { name: title })
+      await expect(dialog).toBeVisible()
+      await expect(page.locator('.modal-backdrop')).toHaveCount(1)
+      // Each panel renders its own content and stays interactive without a page error.
+      await expect(dialog.getByRole('button', { name: '关闭', exact: true })).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+      // Closing returns focus to the opener, never BODY.
+      const active = await page.evaluate(() => (document.activeElement as HTMLElement | null)?.textContent?.trim() ?? '')
+      expect(active).toBe(label)
+    }
+    expect(ctx!.pageErrors).toEqual([])
+  })
+
+  test('does not overwrite a workspace file whose bytes changed after reading', async () => {
+    const { page, projectDir } = ctx!
+    const read = await page.evaluate(async (cwd) => {
+      const api = (globalThis as unknown as { agentui: AgentUiApi }).agentui
+      return api.readWorkspaceFile(cwd, 'src/index.ts')
+    }, projectDir)
+    writeFileSync(join(projectDir, 'src', 'index.ts'), `${read.content}external\n`, 'utf8')
+    const write = await page.evaluate(async (input) => {
+      const api = (globalThis as unknown as { agentui: AgentUiApi }).agentui
+      return api.writeWorkspaceFile(input.cwd, 'src/index.ts', `${input.content}local\n`, input.revision ?? '')
+    }, { cwd: projectDir, content: read.content, revision: read.revision ?? '' })
+    expect(write.ok).toBe(false)
+    if (!write.ok) expect(write.code).toBe('conflict')
   })
 })

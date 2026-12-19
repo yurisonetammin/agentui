@@ -287,6 +287,15 @@ export class RpcRuntime {
     await this.writeLine(`${JSON.stringify({ type: 'extension_ui_response', ...response })}\n`)
   }
 
+  /** Explicit task stop. Do not release a held engine back into its pending work queue. */
+  async terminateTask(): Promise<void> {
+    if (this.closed) return
+    this.stopped = true
+    if (this.child.pid) await killProcessTree(this.child.pid)
+    if (!this.closed && this.child.exitCode === null) this.child.kill('SIGKILL')
+    if (!await this.waitForClose(3000)) throw new Error('没有收到引擎进程退出确认，请检查任务状态')
+  }
+
   async stop(): Promise<void> {
     if (this.stopped) return
     this.stopped = true

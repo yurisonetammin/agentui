@@ -36,7 +36,30 @@ import { deriveCustomThemeCssVars } from '@shared/custom-theme'
 import { exportTimeline, sessionExportFileName, type SessionExportFormat } from '@shared/session-export'
 import { buildSessionExcerpt, expandSessionMentions, filterSessionMentions, formatSessionMention } from '@shared/session-mention'
 import { DEFAULT_APPEARANCE, DEFAULT_CONVERSATION, THINKING_LABELS, type AppearanceSettings, type ConversationSettings, type HarnessDefaults } from '@shared/settings'
-import { loadProjectLayout, saveProjectLayout } from '@shared/workspace-layout'
+import {
+  blankProjectDraft,
+  canRestoreHeld,
+  captureSend,
+  clearSubmittedDraft,
+  editComposerDraft,
+  heldForTarget,
+  holdFailedSend,
+  MAX_PROMPT_IMAGES,
+  markRetryFailed,
+  markRetryStarted,
+  migrateProjectDraft,
+  projectDraftKey,
+  readComposerDraft,
+  removeHeldSend,
+  restoreHeldToDraft,
+  type ComposerDraft,
+  type HeldSend,
+  type SendCapture,
+} from '@shared/composer-drafts'
+import { continueThreadForProject, filterProjectTabs } from '@shared/project-navigation'
+import { loadProjectLayout, removeProjectLayout, saveProjectLayout, type ProjectWorkspaceLayout } from '@shared/workspace-layout'
+import { isNarrowContainer, measureWorkbench, MIN_SPLIT_PAIR, sessionPaneNeedsReview } from '@shared/workbench-layout'
+import { mergeUnsavedFiles, type UnsavedFileRef } from '@shared/unsaved-edits'
 import {
   computeGlassCssVars,
   getWallpaperPreset,
@@ -88,12 +111,24 @@ import { SettingsPage, SETTINGS_LINKS, settingsSectionLabel, type SettingsDestin
 import { ShortcutsModal } from './components/ShortcutsModal'
 import { Sidebar } from './components/Sidebar'
 import { SplitThreadPane } from './components/SplitThreadPane'
+import { StudioPanels, type StudioSection } from './components/StudioPanels'
+import { HeldSendBar } from './components/HeldSendBar'
+import { errorText } from './components/SettingsControls'
+import { saveUnsavedBodies } from './unsaved-bodies'
 import { TerminalPanel } from './components/TerminalPanel'
 import { HerdrPanel } from './components/HerdrPanel'
 import { WorkbenchHeader } from './components/WorkbenchHeader'
 import { getConnectedHarnesses } from './workbench'
 
-const MAX_IMAGES_PER_PROMPT = 4
+const MAX_IMAGES_PER_PROMPT = MAX_PROMPT_IMAGES
+
+/** One id per send request; it names the optimistic message and is echoed by the receipt. */
+let sendSequence = 0
+function newSendId(): string {
+  sendSequence = (sendSequence + 1) % 1_000_000
+  const random = typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  return `${random.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24)}${sendSequence.toString(36)}`
+}
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 const PANEL_PREFS_KEY = 'agentui.workspace-panel'
 const MIN_PANEL_WIDTH = 320
@@ -104,12 +139,6 @@ const COMPACT_TRUST_LABELS: Record<TrustPreset, string> = {
   readonly: '只读', approval: '需审批', auto: '自动',
 }
 
-interface ComposerDraft {
-  text: string
-  images: ImageAttachment[]
-}
-
-const EMPTY_COMPOSER_DRAFT: ComposerDraft = { text: '', images: [] }
 const EMPTY_WALLPAPER: CustomWallpaperInfo = {
   exists: false,
   dataUrl: null,
@@ -198,7 +227,7 @@ export function App() {
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null)
   const [splitThreadId, setSplitThreadId] = useState<string | null>(null)
   const [timelines, setTimelines] = useState<Record<string, TimelineItem[]>>({})
-  const [contextUsages, setContextUsages] = useState<Record<string, ContextUsageInfo>>({})
+  const [contextUsages, setContextUsages] = useState<Record<string, ContextUsageInfo & { receivedAt: number }>>({})
   const [catalogs, setCatalogs] = useState<Partial<Record<HarnessId, ModelCatalogResult>>>({})
   const [catalogLoading, setCatalogLoading] = useState<Partial<Record<HarnessId, boolean>>>({})
   const [appearance, setAppearance] = useState(DEFAULT_APPEARANCE)
@@ -209,13 +238,22 @@ export function App() {
   const [focusMode, setFocusMode] = useState(false)
   const [splitRatio, setSplitRatio] = useState(0.5)
   const [sidebarWidth, setSidebarWidth] = useState(260)
-  const [narrowViewport, setNarrowViewport] = useState(() => window.innerWidth < 1100)
+  const [narrowViewport, setNarrowViewport] = useState(() => isNarrowContainer(window.innerWidth))
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
+  const [sessionPaneWidth, setSessionPaneWidth] = useState(0)
+  const [fileDirty, setFileDirty] = useState(false)
+  const [unsavedFiles, setUnsavedFiles] = useState<UnsavedFileRef[]>([])
+  const [savingQuit, setSavingQuit] = useState(false)
+  const [quitPrompt, setQuitPrompt] = useState(false)
+  const [studioSection, setStudioSection] = useState<StudioSection | null>(null)
+  const [reviewFocus, setReviewFocus] = useState<'primary' | 'secondary'>('primary')
   const [showConversationSearch, setShowConversationSearch] = useState(false)
   const [showSessionManager, setShowSessionManager] = useState(false)
   const [showAgentHub, setShowAgentHub] = useState(false)
   const [showQuickChat, setShowQuickChat] = useState(false)
   const [subagentTranscript, setSubagentTranscript] = useState<{ role: string; description: string; prompt?: string; output: string } | null>(null)
   const [usageSummary, setUsageSummary] = useState<UsageReport['totals'] | null>(null)
+  const [usageState, setUsageState] = useState<{ project: string; failed: boolean } | null>(null)
   const [usageDays, setUsageDays] = useState(0)
   const [toast, setToast] = useState<string | null>(null)
   const [customWallpaper, setCustomWallpaper] = useState<CustomWallpaperInfo>(EMPTY_WALLPAPER)
@@ -251,13 +289,23 @@ export function App() {
   const [forkTree, setForkTree] = useState<SessionTreeSnapshot | null>(null)
   const [forkTreeLoading, setForkTreeLoading] = useState(false)
   const [pendingUiQueue, setPendingUiQueue] = useState<ExtensionUiRequest[]>([])
+  const [verificationLabels, setVerificationLabels] = useState<Record<string, string>>({})
+  useEffect(() => window.agentui.onStudioVerificationEvent(event => {
+    if (event.type !== 'finished') return
+    const { threadId, turnId, name, summary } = event.result
+    if (!threadId || !turnId) return
+    const key = `${threadId}/${turnId}`
+    setVerificationLabels(prev => Object.fromEntries([...Object.entries(prev).filter(([id]) => id !== key).slice(-99),
+      [key, `${name} · ${summary}`]]))
+  }), [])
   const [statusTexts, setStatusTexts] = useState<Record<string, string | null>>({})
   const [disconnectInfos, setDisconnectInfos] = useState<Record<string, RuntimeDisconnectInfo | null>>({})
   const [dismissedDisconnectAt, setDismissedDisconnectAt] = useState<Record<string, number>>({})
   const [showDisconnectDetails, setShowDisconnectDetails] = useState(false)
   const [reconnectingThreadId, setReconnectingThreadId] = useState<string | null>(null)
-  const [composerDrafts, setComposerDrafts] = useState(() => new Map<string | null, ComposerDraft>())
-  const { text: promptText, images: attachedImages } = composerDrafts.get(activeThreadId) ?? EMPTY_COMPOSER_DRAFT
+  const [composerDrafts, setComposerDrafts] = useState(() => new Map<string, ComposerDraft>())
+  const activeDraftKey = activeThreadId ?? (activeProjectId ? projectDraftKey(activeProjectId) : null)
+  const { text: promptText, images: attachedImages } = readComposerDraft(composerDrafts, activeDraftKey)
   const [composerCursor, setComposerCursor] = useState(0)
   const [previewImage, setPreviewImage] = useState<ImageAttachment | null>(null)
   const [dragOverComposer, setDragOverComposer] = useState(false)
@@ -267,10 +315,14 @@ export function App() {
   const [acSelectedIndex, setAcSelectedIndex] = useState(0)
   const [acDismissedKey, setAcDismissedKey] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [heldSends, setHeldSends] = useState<HeldSend[]>([])
+  /** Held snapshots whose re-send is running (for the disabled state of their buttons). */
+  const [retryBusy, setRetryBusy] = useState<string[]>([])
   const [draftModel, setDraftModel] = useState<{ harness: HarnessId; value: string } | null>(null)
   const [draftThinking, setDraftThinking] = useState<{ harness: HarnessId; value: ThinkingLevel } | null>(null)
 
   const timelineScrollRef = useRef<HTMLDivElement | null>(null)
+  const mainPaneRef = useRef<HTMLElement | null>(null)
   const stickToBottomRef = useRef(true)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
   const imageInputRef = useRef<HTMLInputElement | null>(null)
@@ -281,7 +333,6 @@ export function App() {
   const catalogRequests = useRef<Partial<Record<HarnessId, number>>>({})
   const settingsReturnFocus = useRef<HTMLElement | null>(null)
   const sendMenuRef = useRef<HTMLDetailsElement>(null)
-  const creatingDraftThreadRef = useRef(false)
   const panelDragRef = useRef<{ x: number; width: number } | null>(null)
   const persistedAppearanceRef = useRef(DEFAULT_APPEARANCE)
   const pendingAppearancePatchRef = useRef<Partial<AppearanceSettings>>({})
@@ -290,22 +341,29 @@ export function App() {
   const customThemeVarKeys = useRef<string[]>([])
   const toastTimerRef = useRef<number | null>(null)
 
-  const updateComposerDraft = useCallback((threadId: string | null, update: (draft: ComposerDraft) => ComposerDraft) => {
-    setComposerDrafts((drafts) => {
-      const next = new Map(drafts)
-      const draft = update(drafts.get(threadId) ?? EMPTY_COMPOSER_DRAFT)
-      if (draft.text || draft.images.length) next.set(threadId, draft)
-      else next.delete(threadId)
-      return next
-    })
+  const composerDraftsRef = useRef(composerDrafts)
+  composerDraftsRef.current = composerDrafts
+  const threadsRef = useRef(threads)
+  threadsRef.current = threads
+  const sendInFlightRef = useRef(new Set<string>())
+  /** Held snapshots whose re-send is running; a second click on the same one does nothing. */
+  const retryInFlightRef = useRef(new Set<string>())
+  /** Projects whose first send is creating its thread right now. */
+  const firstSendInFlightRef = useRef(new Set<string>())
+  const navEpochRef = useRef(0)
+
+  const updateComposerDraft = useCallback((key: string, update: (draft: ComposerDraft) => Pick<ComposerDraft, 'text' | 'images'>) => {
+    setComposerDrafts((drafts) => editComposerDraft(drafts, key, update))
   }, [])
 
   function setPromptText(text: string | ((previous: string) => string)) {
-    updateComposerDraft(activeThreadId, (draft) => ({ ...draft, text: typeof text === 'string' ? text : text(draft.text) }))
+    if (!activeDraftKey) return
+    updateComposerDraft(activeDraftKey, (draft) => ({ text: typeof text === 'string' ? text : text(draft.text), images: draft.images }))
   }
 
   function setAttachedImages(update: (images: ImageAttachment[]) => ImageAttachment[]) {
-    updateComposerDraft(activeThreadId, (draft) => ({ ...draft, images: update(draft.images) }))
+    if (!activeDraftKey) return
+    updateComposerDraft(activeDraftKey, (draft) => ({ text: draft.text, images: update(draft.images) }))
   }
 
   const reportError = useCallback((error: unknown) => {
@@ -313,12 +371,23 @@ export function App() {
   }, [])
 
   const selectThread = useCallback((threadId: string) => {
+    const thread = threadsRef.current.find((item) => item.id === threadId)
+    if (!thread || thread.archived) return
     setActionError(null)
     setHomeOpen(false)
     setShowConversationSearch(false)
+    setActiveProjectId(thread.projectId)
+    setActiveThreadId(thread.id)
     setOpenThreadIds((ids) => ids.includes(threadId) ? ids : [...ids, threadId].slice(-24))
-    setActiveThreadId(threadId)
-    void window.agentui.setActiveThread(threadId).catch(reportError)
+    const epoch = ++navEpochRef.current
+    void window.agentui.setActiveThread(threadId).then((saved) => {
+      if (navEpochRef.current !== epoch) return
+      setActiveProjectId(saved.activeProjectId)
+      setActiveThreadId(saved.activeThreadId)
+      if (saved.activeThreadId) setHomeOpen(false)
+    }).catch((error: unknown) => {
+      if (navEpochRef.current === epoch) reportError(error)
+    })
   }, [reportError])
 
   const pushToast = useCallback((text: string) => {
@@ -335,7 +404,7 @@ export function App() {
     [threads, activeThreadId],
   )
   const splitThread = useMemo(
-    () => (splitThreadId && splitThreadId !== activeThreadId ? threads.find((t) => t.id === splitThreadId) ?? null : null),
+    () => (splitThreadId && splitThreadId !== activeThreadId ? threads.find((t) => t.id === splitThreadId && !t.archived) ?? null : null),
     [threads, splitThreadId, activeThreadId],
   )
   const splitTimeline = (splitThread && timelines[splitThread.id]) || EMPTY_TIMELINE
@@ -343,14 +412,14 @@ export function App() {
     () => (splitThread ? pendingUiQueue.filter((req) => req.threadId === splitThread.id) : []),
     [pendingUiQueue, splitThread],
   )
-  const canSplit = threads.some((t) => t.id !== activeThreadId)
+  const canSplit = threads.some((t) => !t.archived && t.id !== activeThreadId)
 
   function toggleSplitView() {
     if (splitThread) {
       setSplitThreadId(null)
       return
     }
-    const candidate = threads.find((t) => t.id !== activeThreadId)
+    const candidate = threads.find((t) => !t.archived && t.id !== activeThreadId)
     if (candidate) setSplitThreadId(candidate.id)
   }
 
@@ -385,6 +454,13 @@ export function App() {
   const selectedDraftModel = draftModel?.harness === effectiveHarness ? draftModel.value : undefined
   const selectedDraftThinking = draftThinking?.harness === effectiveHarness ? draftThinking.value : undefined
   const activeTimeline = (activeThread && timelines[activeThread.id]) || EMPTY_TIMELINE
+  const lastUserItem = useMemo(() => {
+    for (let i = activeTimeline.length - 1; i >= 0; i--) {
+      const item = activeTimeline[i]
+      if (item?.role === 'user' && !item.id.startsWith('opt-')) return item
+    }
+    return null
+  }, [activeTimeline])
   const turnEntries = useMemo(() => buildTurnNavEntries(activeTimeline), [activeTimeline])
   const gitStatus = gitSnapshot?.cwd === effectiveCwd ? gitSnapshot.status : null
   const linkedPr = linkedPrSnapshot?.cwd === effectiveCwd ? linkedPrSnapshot.pr : null
@@ -589,13 +665,24 @@ export function App() {
                 modelProvider: update.modelProvider !== undefined ? update.modelProvider : t.modelProvider,
                 modelId: update.modelId !== undefined ? update.modelId : t.modelId,
                 thinkingLevel: update.thinkingLevel ?? t.thinkingLevel,
+                taskStartedAt: update.taskStartedAt === undefined ? t.taskStartedAt : update.taskStartedAt,
+                lastTurnOutcome: update.lastTurnOutcome === undefined ? t.lastTurnOutcome : update.lastTurnOutcome,
+                lastTurnEndedAt: update.lastTurnOutcome?.endedAt ?? t.lastTurnEndedAt,
                 updatedAt: update.updatedAt ?? t.updatedAt,
               }
             : t,
         ),
       )
       if (update.contextUsage) {
-        setContextUsages((prev) => ({ ...prev, [update.threadId]: update.contextUsage! }))
+        const receivedAt = Date.now()
+        setContextUsages((prev) => ({ ...prev, [update.threadId]: { ...update.contextUsage!, receivedAt } }))
+      } else if (update.status === 'compacting' || update.status === 'starting' ||
+        (update.modelId !== undefined && threadsRef.current.find(t => t.id === update.threadId)?.modelId !== update.modelId)) {
+        setContextUsages((prev) => {
+          const next = { ...prev }
+          delete next[update.threadId]
+          return next
+        })
       }
       if (update.statusText !== undefined) {
         setStatusTexts((prev) => ({ ...prev, [update.threadId]: update.statusText ?? null }))
@@ -639,7 +726,7 @@ export function App() {
       selectThread(event.threadId)
       const attachSharedImage = (): boolean => {
         if (!event.imageData || !event.mimeType) return false
-        if ((composerDrafts.get(event.threadId)?.images.length ?? 0) >= MAX_IMAGES_PER_PROMPT) {
+        if ((composerDraftsRef.current.get(event.threadId)?.images.length ?? 0) >= MAX_IMAGES_PER_PROMPT) {
           setActionError(`分享失败：单条消息最多附加 ${MAX_IMAGES_PER_PROMPT} 张图片`)
           return false
         }
@@ -759,7 +846,7 @@ export function App() {
     const el = timelineScrollRef.current
     if (!el) return
     const raf = requestAnimationFrame(() => {
-      el.scrollTop = el.scrollHeight
+      if (stickToBottomRef.current) el.scrollTop = el.scrollHeight
     })
     return () => cancelAnimationFrame(raf)
   }, [activeTimeline, activeThreadId, activePendingUi?.id, showSettings])
@@ -941,37 +1028,53 @@ export function App() {
   ])
 
   useEffect(() => {
-    const onResize = () => {
-      const narrow = window.innerWidth < 1100
+    const apply = () => {
+      const width = window.innerWidth
+      const narrow = isNarrowContainer(width)
+      setViewportWidth(width)
       setNarrowViewport(narrow)
       if (!narrow) setSidebarForceExpanded(false)
     }
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
+    apply()
+    window.addEventListener('resize', apply)
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(apply)
+    observer?.observe(document.documentElement)
+    return () => {
+      window.removeEventListener('resize', apply)
+      observer?.disconnect()
+    }
   }, [])
 
   useEffect(() => {
-    if (!homeOpen) return
-    let cancelled = false
-    void window.agentui.getUsageReport().then((report) => {
-      if (cancelled) return
-      setUsageSummary(report.totals)
-      setUsageDays(report.byDay.length)
-    }).catch(() => {
-      if (!cancelled) {
-        setUsageSummary(null)
-        setUsageDays(0)
-      }
-    })
-    return () => { cancelled = true }
-  }, [homeOpen])
+    void window.agentui.setUnsavedEdits(unsavedFiles).catch(() => undefined)
+  }, [unsavedFiles])
+
+  useEffect(() => window.agentui.onConfirmQuit((files) => {
+    setUnsavedFiles(mergeUnsavedFiles(files ?? []))
+    setQuitPrompt(true)
+  }), [])
+
+  useEffect(() => window.agentui.onAppearance((next) => {
+    persistedAppearanceRef.current = next
+    setAppearance(next)
+  }), [])
+
+  const layoutOwnerRef = useRef<string | null | undefined>(undefined)
+  const layoutSnapshotRef = useRef<ProjectWorkspaceLayout | null>(null)
 
   useEffect(() => {
+    const previousOwner = layoutOwnerRef.current
+    if (previousOwner !== undefined && previousOwner !== activeProjectId && (!previousOwner || projects.some(p => p.id === previousOwner)) && layoutSnapshotRef.current) {
+      try { saveProjectLayout(previousOwner, layoutSnapshotRef.current, window.localStorage) } catch { /* optional */ }
+    }
     const layout = loadProjectLayout(activeProjectId, window.localStorage)
+    const ids = filterProjectTabs(layout.openThreadIds, threadsRef.current, activeProjectId)
+    const selected = activeThreadId ? threadsRef.current.find((thread) => thread.id === activeThreadId) : undefined
+    if (selected && selected.projectId === activeProjectId && !selected.archived && !ids.includes(selected.id)) ids.push(selected.id)
+    const nextLayout = { ...layout, openThreadIds: ids }
+    layoutSnapshotRef.current = nextLayout
+    layoutOwnerRef.current = activeProjectId
     layoutSkipSaveRef.current = true
-    const known = new Set(threads.map((thread) => thread.id))
-    const ids = layout.openThreadIds.filter((id) => known.size === 0 || known.has(id))
-    if (activeThreadId && (known.size === 0 || known.has(activeThreadId)) && !ids.includes(activeThreadId)) ids.push(activeThreadId)
     setOpenThreadIds(ids)
     setSidebarCollapsed(layout.sidebarCollapsed)
     setFocusMode(layout.focusMode)
@@ -984,22 +1087,25 @@ export function App() {
   }, [activeProjectId])
 
   useEffect(() => {
+    const snapshot: ProjectWorkspaceLayout = {
+      sidebarWidth,
+      sidebarCollapsed,
+      focusMode,
+      splitRatio,
+      openThreadIds: filterProjectTabs(openThreadIds, threadsRef.current, activeProjectId),
+      panelOpen: showDiffPanel,
+      panelWidth,
+      panelTab: diffPanelTab,
+      terminalDocked,
+    }
+    if (layoutOwnerRef.current === activeProjectId) layoutSnapshotRef.current = snapshot
     if (layoutSkipSaveRef.current) {
       layoutSkipSaveRef.current = false
       return
     }
+    if (layoutOwnerRef.current !== activeProjectId) return
     try {
-      saveProjectLayout(activeProjectId, {
-        sidebarWidth,
-        sidebarCollapsed,
-        focusMode,
-        splitRatio,
-        openThreadIds,
-        panelOpen: showDiffPanel,
-        panelWidth,
-        panelTab: diffPanelTab,
-        terminalDocked,
-      }, window.localStorage)
+      saveProjectLayout(activeProjectId, snapshot, window.localStorage)
     } catch { /* Layout preferences are optional. */ }
   }, [
     activeProjectId,
@@ -1159,31 +1265,67 @@ export function App() {
     void loadModelCatalog(harness, true)
   }
 
-  function startDraft(projectId = activeProject?.id ?? activeProjectId) {
+  function startDraft(projectId = activeProject?.id ?? activeProjectId, forceBlank = false) {
+    const id = projectId
+    if (!id) {
+      void handleAddProject()
+      return
+    }
+    const key = projectDraftKey(id)
+    const existing = composerDraftsRef.current.get(key)
+    const onBlankPage = !homeOpen && activeThreadId === null && activeProjectId === id
+    if (!forceBlank && onBlankPage && existing && (existing.text || existing.images.length)) {
+      if (!window.confirm('当前项目已有未发送草稿。放弃它并新建空白草稿？')) return
+      forceBlank = true
+    }
     setActionError(null)
+    ++navEpochRef.current
     setShowDisconnectDetails(false)
     setHomeOpen(false)
     setActiveThreadId(null)
-    setActiveProjectId(projectId)
+    setActiveProjectId(id)
     if (activeThread && activeHarness !== effectiveHarness) {
       setActiveHarness(effectiveHarness)
       void window.agentui.setActiveHarness(effectiveHarness).catch(reportError)
     }
-    updateComposerDraft(null, () => EMPTY_COMPOSER_DRAFT)
+    if (forceBlank) setComposerDrafts((prev) => blankProjectDraft(prev, id))
     setComposerCursor(0)
     setDraftModel(null)
     setDraftThinking(null)
     void window.agentui.setActiveThread(null).catch(reportError)
-    void window.agentui.setActiveProject(projectId).catch(reportError)
+    void window.agentui.setActiveProject(id).catch(reportError)
     requestAnimationFrame(() => composerRef.current?.focus())
   }
 
   function openHome() {
+    ++navEpochRef.current
     setActionError(null)
     setShowConversationSearch(false)
     setHomeOpen(true)
     setActiveThreadId(null)
     void window.agentui.setActiveThread(null).catch(reportError)
+  }
+
+  function forgetSessions(removed: Set<string>, projectId?: string) {
+    setSplitThreadId(current => current && removed.has(current) ? null : current)
+    setOpenThreadIds(ids => ids.filter(id => !removed.has(id)))
+    setComposerDrafts(drafts => new Map([...drafts].filter(([key]) =>
+      !removed.has(key) && (!projectId || key !== projectDraftKey(projectId)))))
+    setHeldSends(held => held.filter(item => (!item.targetThreadId || !removed.has(item.targetThreadId)) &&
+      (!projectId || item.projectId !== projectId)))
+    setPendingUiQueue(queue => queue.filter(item => !removed.has(item.threadId)))
+    setTimelines(prev => Object.fromEntries(Object.entries(prev).filter(([id]) => !removed.has(id))))
+  }
+
+  async function deleteSession(id: string) {
+    const epoch = navEpochRef.current
+    const nav = await window.agentui.deleteThread(id)
+    setThreads(prev => prev.filter(t => t.id !== id))
+    forgetSessions(new Set([id]))
+    if (epoch === navEpochRef.current && activeThreadId === id) {
+      if (nav.activeThreadId) selectThread(nav.activeThreadId)
+      else openHome()
+    }
   }
 
   function closeSessionTab(threadId: string) {
@@ -1342,6 +1484,7 @@ export function App() {
     setActionError(null)
 
     const remaining = MAX_IMAGES_PER_PROMPT - attachedImages.length
+    if (remaining > 0 && incoming.length > remaining) setActionError(`单条消息最多附加 ${MAX_IMAGES_PER_PROMPT} 张图片，多出的图片已跳过`)
     if (remaining <= 0) {
       setActionError(`单条消息最多附加 ${MAX_IMAGES_PER_PROMPT} 张图片`)
       return
@@ -1488,74 +1631,153 @@ export function App() {
       }
     }
 
-    let targetThread = activeThread
-    if (!targetThread) {
-      if (!activeProject) {
-        setActionError('请先在左侧添加一个本地项目目录')
-        return
-      }
-      if (creatingDraftThreadRef.current) return
-      creatingDraftThreadRef.current = true
-      try {
+    const draftKey = activeThread?.id ?? (activeProject ? projectDraftKey(activeProject.id) : null)
+    if (!draftKey || !activeProject && !activeThread) {
+      setActionError('请先在左侧添加一个本地项目目录')
+      return
+    }
+    const capture = captureSend(composerDraftsRef.current, draftKey, behavior)
+    if (!capture) return
+    await dispatchCapture(capture, { threadId: activeThread?.id ?? null, projectId: activeThread?.projectId ?? activeProject?.id ?? null }, behavior)
+  }
+
+  /**
+   * One send, wherever it starts (composer, split pane, retry of a held snapshot). The request, its
+   * optimistic message and its receipt share one id. A send that does not reach the engine rejects:
+   * the composer draft is left alone and the snapshot is held for an explicit retry.
+   */
+  async function dispatchCapture(
+    capture: SendCapture,
+    target: { threadId: string | null; projectId: string | null },
+    behavior?: 'steer' | 'followUp',
+    options: { heldId?: string } = {},
+  ): Promise<void> {
+    const heldId = options.heldId
+    if (heldId && retryInFlightRef.current.has(heldId)) return
+    const flightId = `${capture.key}:${capture.version}:${heldId ?? 'composer'}`
+    if (sendInFlightRef.current.has(flightId)) return
+    sendInFlightRef.current.add(flightId)
+    if (heldId) {
+      retryInFlightRef.current.add(heldId)
+      setRetryBusy((prev) => (prev.includes(heldId) ? prev : [...prev, heldId]))
+      setHeldSends((prev) => markRetryStarted(prev, heldId))
+    }
+    const fromComposer = heldId === undefined
+    if (fromComposer) {
+      setComposerCursor(0)
+      setAcDismissedKey(null)
+    }
+    const sendId = newSendId()
+    const optimisticId = `usr-${sendId}`
+    let targetThread = target.threadId ? threadsRef.current.find((item) => item.id === target.threadId) ?? null : null
+    let createdId: string | null = null
+    let ownsFirstSend = false
+    const project = projects.find((item) => item.id === target.projectId) ?? null
+    try {
+      if (!targetThread) {
+        if (heldId && target.threadId) throw new Error('这条消息原来的会话已经不存在，没有重新发送。可以把它恢复到草稿。')
+        if (!project) throw new Error('请先在左侧添加一个本地项目目录')
+        // The first send of a project draft creates the thread. While that is happening, another
+        // send for the same project does not create a second thread.
+        if (firstSendInFlightRef.current.has(project.id)) throw new Error('正在为这个项目创建会话，上一次发送还没有完成；请稍候再发。这条内容还在输入框里。')
+        firstSendInFlightRef.current.add(project.id)
+        ownsFirstSend = true
+        const epoch = ++navEpochRef.current
         const [modelProvider, modelId] = (selectedDraftModel ?? '').split('::')
         const created = await window.agentui.createThread({
-          projectId: activeProject.id,
+          projectId: project.id,
           harness: activeHarness,
           ...(selectedDraftModel !== undefined ? { modelProvider: modelId ? modelProvider : null, modelId: modelId || null } : {}),
           thinkingLevel: selectedDraftThinking,
         })
         targetThread = created
-        setThreads((prev) => [created, ...prev])
-        setHomeOpen(false)
-        setOpenThreadIds((ids) => ids.includes(created.id) ? ids : [...ids, created.id].slice(-24))
-        setActiveThreadId(created.id)
-      } catch (error) {
-        reportError(error)
-        return
-      } finally {
-        creatingDraftThreadRef.current = false
+        createdId = created.id
+        setThreads((prev) => (prev.some((item) => item.id === created.id) ? prev : [created, ...prev]))
+        // Whatever is in the project draft now (the snapshot, or something newer typed meanwhile) moves onto the new thread.
+        setComposerDrafts((prev) => migrateProjectDraft(prev, project.id, created.id))
+        if (epoch === navEpochRef.current) {
+          setHomeOpen(false)
+          setOpenThreadIds((ids) => (ids.includes(created.id) ? ids : [...ids, created.id].slice(-24)))
+          setActiveThreadId(created.id)
+          setActiveProjectId(created.projectId)
+        }
       }
-    }
 
-    const msg = promptText
-    const imagesToSend = attachedImages
-    const displayText = msg.trim() || (imagesToSend.length > 0 ? '请查看附带的图片' : '')
-    const messageForEngine = expandSessionMentions(displayText, (threadId) => {
-      if (threadId === targetThread!.id) return null
-      const mentioned = threads.find((thread) => thread.id === threadId)
-      if (!mentioned) return null
-      return { title: mentioned.title, excerpt: buildSessionExcerpt(timelines[threadId] ?? []) }
-    })
-    updateComposerDraft(activeThreadId, () => EMPTY_COMPOSER_DRAFT)
-    setComposerCursor(0)
-    setAcDismissedKey(null)
-
-    if (!isStreaming) {
-      setTimelines((prev) => ({
-        ...prev,
-        [targetThread!.id]: [
-          ...(prev[targetThread!.id] ?? []),
-          {
-            id: `opt-${Date.now()}`,
-            role: 'user',
-            text: displayText,
-            images: imagesToSend.length > 0 ? imagesToSend : undefined,
-            timestamp: Date.now(),
-          },
-        ],
-      }))
-    }
-
-    try {
-      await window.agentui.sendPrompt({
+      const displayText = capture.text.trim() || (capture.images.length > 0 ? '请查看附带的图片' : '')
+      const messageForEngine = expandSessionMentions(displayText, (threadId) => {
+        if (threadId === targetThread!.id) return null
+        const mentioned = threadsRef.current.find((thread) => thread.id === threadId)
+        if (!mentioned) return null
+        return { title: mentioned.title, excerpt: buildSessionExcerpt(timelines[threadId] ?? []) }
+      })
+      const streamingNow = targetThread.status === 'streaming' || targetThread.status === 'starting' || targetThread.status === 'compacting'
+      if (!streamingNow && !behavior) {
+        setTimelines((prev) => {
+          const items = prev[targetThread!.id] ?? []
+          if (items.some((item) => item.id === optimisticId)) return prev
+          return {
+            ...prev,
+            [targetThread!.id]: [...items, {
+              id: optimisticId,
+              role: 'user' as const,
+              text: displayText,
+              images: capture.images.length > 0 ? capture.images : undefined,
+              timestamp: Date.now(),
+            }],
+          }
+        })
+      }
+      const receipt = await window.agentui.sendPrompt({
         threadId: targetThread.id,
         message: messageForEngine,
-        images: imagesToSend.length > 0 ? imagesToSend : undefined,
+        images: capture.images.length > 0 ? capture.images : undefined,
         streamingBehavior: behavior,
+        sendId,
       })
+      if (receipt.sendId !== sendId) throw new Error(`发送确认与请求不一致（${receipt.sendId ?? '无'} ≠ ${sendId}），这条消息按未发出处理`)
+      if (fromComposer) setComposerDrafts((prev) => clearSubmittedDraft(prev, capture, createdId ? [createdId] : []))
+      // A held snapshot leaves the list only now, after the engine took it.
+      if (heldId) setHeldSends((prev) => removeHeldSend(prev, heldId))
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err))
+      const message = err instanceof Error ? err.message : String(err)
+      if (targetThread) {
+        setTimelines((prev) => ({
+          ...prev,
+          [targetThread!.id]: (prev[targetThread!.id] ?? []).filter((item) => item.id !== optimisticId),
+        }))
+      }
+      if (heldId) {
+        setHeldSends((prev) => markRetryFailed(prev, heldId, message))
+      } else {
+        const key = createdId ?? capture.key
+        setHeldSends((prev) => holdFailedSend(prev, capture, { threadId: createdId ?? target.threadId, projectId: target.projectId, key }, message))
+      }
+      setActionError(message)
+    } finally {
+      if (ownsFirstSend && project) firstSendInFlightRef.current.delete(project.id)
+      if (heldId) {
+        retryInFlightRef.current.delete(heldId)
+        setRetryBusy((prev) => prev.filter((id) => id !== heldId))
+      }
+      sendInFlightRef.current.delete(flightId)
     }
+  }
+
+  /** Re-send one held snapshot, once, to the target it was for. The composer draft is not touched. */
+  async function retryHeldSend(item: HeldSend) {
+    setActionError(null)
+    await dispatchCapture(item.capture, { threadId: item.targetThreadId, projectId: item.projectId }, item.capture.behavior, { heldId: item.id })
+  }
+
+  /** "Restore to draft": the held text and images go back into their composer; nothing is sent. */
+  function restoreHeldSend(item: HeldSend) {
+    const check = canRestoreHeld(composerDraftsRef.current, item)
+    if (!check.ok) {
+      setActionError(check.reason)
+      return
+    }
+    setComposerDrafts((prev) => restoreHeldToDraft(prev, item))
+    setHeldSends((prev) => removeHeldSend(prev, item.id))
   }
 
   async function handleResumeCliSession(session: CliSessionSummary) {
@@ -1648,11 +1870,118 @@ export function App() {
   )
   const showStartup = !homeOpen && !activeTimeline.length && !activePendingUi && !isStreaming && !showDisconnectBanner
   const rail = sidebarCollapsed || (narrowViewport && !sidebarForceExpanded)
-  const continueThread = [...threads].sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null
+  useEffect(() => {
+    const project = activeProject?.id
+    setUsageState(null)
+    setUsageSummary(null)
+    if (!homeOpen || !project) return
+    let current = true
+    void window.agentui.getUsageReport({ projectId: project, localOnly: true }, true).then((report) => {
+      if (!current) return
+      setUsageSummary(report.totals)
+      setUsageDays(report.byDay.length)
+      setUsageState({ project, failed: false })
+    }).catch(() => {
+      if (current) setUsageState({ project, failed: true })
+    })
+    return () => { current = false }
+  }, [homeOpen, activeProject?.id])
+  const continueThread = continueThreadForProject(threads, activeProject?.id ?? activeProjectId)
   const enginesReady = HARNESS_IDS.some((id) => harnesses[id]?.ready)
   const modelReady = Object.values(harnessDefaults).some((item) => Boolean(item?.model))
     || Object.values(catalogs).some((catalog) => (catalog?.models.length ?? 0) > 0)
   const currentPanelWidth = Math.min(panelWidth, panelWidthLimitPx)
+  const workbenchMeasure = measureWorkbench({
+    containerWidth: viewportWidth,
+    sidebarWidth,
+    sidebarCollapsed: rail,
+    panelOpen: showDiffPanel && !terminalDocked,
+    panelWidth: currentPanelWidth,
+    panelOverlays: narrowViewport,
+    splitRequested: Boolean(splitThread) && !homeOpen,
+    splitRatio,
+  })
+  useEffect(() => {
+    const node = mainPaneRef.current
+    if (!node || typeof ResizeObserver === 'undefined') return
+    const measure = () => {
+      const style = getComputedStyle(node)
+      const pad = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0)
+      setSessionPaneWidth(Math.max(0, Math.round(node.clientWidth - pad)))
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [showSettings, rail, showDiffPanel, currentPanelWidth])
+
+  const allocatedContentWidth = workbenchMeasure.contentWidth
+  const reviewMode = Boolean(splitThread) && !homeOpen && (
+    sessionPaneNeedsReview(allocatedContentWidth) || sessionPaneNeedsReview(sessionPaneWidth)
+  )
+  const liveContentWidth = sessionPaneWidth > 0 ? sessionPaneWidth : allocatedContentWidth
+  const splitPlan = measureWorkbench({
+    containerWidth: reviewMode ? allocatedContentWidth : liveContentWidth,
+    sidebarWidth: 0,
+    sidebarCollapsed: false,
+    panelOpen: false,
+    panelWidth: 0,
+    panelOverlays: true,
+    splitRequested: Boolean(splitThread) && !homeOpen,
+    splitRatio,
+  })
+  useEffect(() => {
+    if (!reviewMode || !showDiffPanel) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return
+      if (document.querySelector('.modal-backdrop, .ws-choice, details[open]')) return
+      event.preventDefault()
+      setShowDiffPanel(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [reviewMode, showDiffPanel])
+  const splitLive = Boolean(splitThread) && !homeOpen && !reviewMode && liveContentWidth >= MIN_SPLIT_PAIR
+  const lastComposer = useRef<HTMLTextAreaElement | null>(null)
+  const restoreReview = useRef<(() => void) | null>(null)
+  useEffect(() => {
+    if (!splitLive) return
+    const track = (event: FocusEvent) => {
+      if (event.target instanceof HTMLTextAreaElement && event.target.matches('.composer-textarea, .split-pane-input')) {
+        lastComposer.current = event.target
+      }
+    }
+    document.addEventListener('focusin', track)
+    return () => document.removeEventListener('focusin', track)
+  }, [splitLive])
+  useEffect(() => {
+    if (!splitThread || homeOpen) {
+      restoreReview.current = null
+      lastComposer.current = null
+      return
+    }
+    if (reviewMode && !restoreReview.current) {
+      const input = lastComposer.current ?? composerRef.current
+      if (!input) return
+      const { selectionStart, selectionEnd, selectionDirection, scrollTop } = input
+      const positions = Array.from(document.querySelectorAll('.timeline-scroll, .split-pane-timeline'),
+        (node) => ({ node, top: node.scrollTop }))
+      restoreReview.current = () => {
+        if (!input.isConnected || document.querySelector('.modal-backdrop')) return
+        input.focus({ preventScroll: true })
+        input.setSelectionRange(selectionStart, selectionEnd, selectionDirection)
+        input.scrollTop = scrollTop
+        for (const { node, top } of positions) node.scrollTop = top
+      }
+    } else if (splitLive && restoreReview.current) {
+      const restore = restoreReview.current
+      const frame = requestAnimationFrame(() => {
+        restoreReview.current = null
+        restore()
+      })
+      return () => cancelAnimationFrame(frame)
+    }
+  }, [reviewMode, splitLive, homeOpen, splitThread?.id])
   const showTerminalAtRight = showDiffPanel && diffPanelTab === 'terminal' && !terminalDocked
   const hasDraft = Boolean(promptText.trim() || attachedImages.length)
   const trustPreset = activeProject?.trustPreset ?? 'approval'
@@ -1827,7 +2156,7 @@ export function App() {
       const turnNumber = activeTimeline.filter((entry) => entry.role === 'user' && entry.timestamp <= item.timestamp).length
       return (
         <div className="msg-user-wrap">
-          <div className="turn-rule" aria-hidden="true"><span>第 {turnNumber} 轮</span></div>
+          <div className="turn-rule" aria-hidden="true"><span>第 {turnNumber} 轮 · 请求</span></div>
           <div className="msg-user">
             {item.images && item.images.length > 0 && (
               <div className="msg-user-images">
@@ -1873,14 +2202,18 @@ export function App() {
             openWorkspaceTab('changes')
             setSelectedTurn({ threadId: activeThreadId, summaryId: item.id })
           }}>
-          <GitCompareArrows size={15} /><span>变更了 {item.changes.files} 个文件</span>
+          <GitCompareArrows size={15} /><span>本轮变更 · {item.changes.files} 个文件</span>
           <span className="turn-changes-added">+{item.changes.added}</span>
           <span className="turn-changes-removed">−{item.changes.removed}</span>
+          {item.turnId && verificationLabels[`${activeThreadId}/${item.turnId}`] &&
+            <small>最近验证 · {verificationLabels[`${activeThreadId}/${item.turnId}`]}</small>}
           <ChevronRight size={13} />
         </button>
       )
     }
     return (
+      <div className="msg-assistant-wrap">
+      <div className="turn-rule" aria-hidden="true"><span>回复</span></div>
       <AssistantMessage
         item={item}
         engineLabel={activeThread ? HARNESS_LABELS[activeThread.harness] : null}
@@ -1902,6 +2235,7 @@ export function App() {
         collapseToolGroups={conversation.collapseToolGroups}
         cwd={activeThread?.cwd ?? effectiveCwd}
       />
+      </div>
     )
   }
 
@@ -1911,6 +2245,7 @@ export function App() {
       data-reduce-motion={appearance.reduceMotion || undefined}
       data-wallpaper-active={hasActiveWallpaper ? 'true' : undefined}
       data-focus={focusMode ? 'true' : undefined}
+      data-rail={rail ? 'true' : undefined}
       data-density={appearance.density}
       style={{
         ...glassCssVars,
@@ -1941,7 +2276,8 @@ export function App() {
         projectName={activeProject?.name ?? null}
         branchName={gitStatus?.branch ?? null}
         harness={effectiveHarness} ready={harnesses[effectiveHarness]?.ready ?? false}
-        cwd={effectiveCwd} context={currentCtxUsage} statusText={currentStatusText}
+        cwd={effectiveCwd} context={currentCtxUsage} composerText={promptText} statusText={currentStatusText}
+        lastReferences={lastUserItem ? { text: lastUserItem.text, imageCount: lastUserItem.images?.length ?? 0 } : undefined}
         activeTool={showDiffPanel ? diffPanelTab : null} terminalDocked={terminalDocked}
         linkedPr={linkedPr}
         turns={turnEntries}
@@ -1957,6 +2293,14 @@ export function App() {
         onToggleTool={toggleWorkspaceTool} onOpenPalette={() => setShowPalette(true)}
         onOpenBrowserWindow={() => void openBrowserWindow()}
         onCloseSettings={showSettings ? closeSettings : undefined}
+        pendingCount={pendingUiQueue.filter((request) => !request.dismissed).length}
+        changeCount={gitStatus?.changes.length ?? 0}
+        focusMode={focusMode}
+        onExitFocus={() => setFocusMode(false)}
+        onOpenApprovals={() => {
+          const next = pendingUiQueue.find((request) => !request.dismissed)
+          if (next) selectThread(next.threadId)
+        }}
         onFork={() => void openForkModal('tree')}
         onCompact={() => {
           if (!activeThread) return
@@ -1983,17 +2327,19 @@ export function App() {
           onStartDraft={() => startDraft()}
           onAddProject={() => void handleAddProject()}
           onRemoveProject={(id) => {
+            const epoch = navEpochRef.current
             const removedIds = new Set(threads.filter((t) => t.projectId === id).map((t) => t.id))
             void window.agentui
               .removeProject(id)
               .then(() => {
                 setProjects((prev) => prev.filter((p) => p.id !== id))
                 setThreads((prev) => prev.filter((t) => t.projectId !== id))
-                setComposerDrafts((drafts) => new Map([...drafts].filter(([threadId]) => threadId === null || !removedIds.has(threadId))))
-                setPendingUiQueue((prev) => prev.filter((item) => !removedIds.has(item.threadId)))
-                if (activeThreadId && removedIds.has(activeThreadId)) setActiveThreadId(null)
-                if (splitThreadId && removedIds.has(splitThreadId)) setSplitThreadId(null)
-                if (activeProjectId === id) setActiveProjectId(projects.find((project) => project.id !== id)?.id ?? null)
+                forgetSessions(removedIds, id)
+                try { removeProjectLayout(id, window.localStorage) } catch { /* optional storage */ }
+                if (activeProjectId === id && epoch === navEpochRef.current) {
+                  setActiveProjectId(projects.find(project => project.id !== id)?.id ?? null)
+                  openHome()
+                }
               })
               .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
           }}
@@ -2001,18 +2347,7 @@ export function App() {
           onOpenTrust={(pid) => setTrustProjectId(pid)}
           onSelectThread={selectThread}
           onOpenInSplit={openInSplit}
-          onDeleteThread={(tid) =>
-            void window.agentui
-              .deleteThread(tid)
-              .then(() => {
-                setThreads((prev) => prev.filter((t) => t.id !== tid))
-                updateComposerDraft(tid, () => EMPTY_COMPOSER_DRAFT)
-                setPendingUiQueue((prev) => pruneUiRequestsForThread(prev, tid))
-                if (activeThreadId === tid) setActiveThreadId(null)
-                if (splitThreadId === tid) setSplitThreadId(null)
-              })
-              .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
-          }
+          onDeleteThread={(tid) => void deleteSession(tid).catch(reportError)}
           onRenameThread={(tid, title) =>
             void window.agentui
               .updateThreadMeta(tid, { title })
@@ -2047,7 +2382,7 @@ export function App() {
           className={`work-area${showDiffPanel ? ' panel-open' : ''}${terminalDocked ? ' has-terminal-dock' : ''}${panelResizing ? ' is-resizing' : ''}`}
           style={{ '--panel-width': `${currentPanelWidth}px` } as CSSProperties}
         >
-          <main className="main-pane">
+          <main className="main-pane" ref={mainPaneRef}>
             <SessionTabs
               threads={threads}
               openThreadIds={openThreadIds}
@@ -2071,12 +2406,21 @@ export function App() {
               />
             )}
             <div
-              className={`main-pane-body${splitThread && !homeOpen ? ' is-split' : ''}`}
+              className={`main-pane-body${splitLive ? ' is-split is-live' : ''}${reviewMode ? ' is-review' : ''}`}
+              data-review={reviewMode ? reviewFocus : undefined}
               style={{
-                '--split-primary': `${Math.round(splitRatio * 100)}%`,
-                '--split-secondary': `${Math.round((1 - splitRatio) * 100)}%`,
+                '--split-primary': `${splitPlan.primaryWidth}px`,
+                '--split-secondary': `${splitPlan.splitWidth}px`,
               } as CSSProperties}
             >
+            {reviewMode && (
+              <div className="review-mode-bar" role="status">
+                <span>空间不足，已改为审阅视图</span>
+                <button type="button" className={reviewFocus === 'primary' ? 'is-active' : ''} onClick={() => setReviewFocus('primary')}>主会话</button>
+                <button type="button" className={reviewFocus === 'secondary' ? 'is-active' : ''} onClick={() => setReviewFocus('secondary')}>副会话</button>
+                {showDiffPanel && <button type="button" onClick={() => setShowDiffPanel(false)}>返回双栏</button>}
+              </div>
+            )}
             <div className="main-pane-primary">
             {showDisconnectBanner && activeThread && disconnectReason && (
               <section className={`disconnect-banner${activeThread.status === 'error' ? ' is-error' : ''}`} aria-label="连接状态">
@@ -2118,9 +2462,11 @@ export function App() {
                 threads={threads.filter((thread) => !thread.archived)}
                 activeProjectId={activeProject?.id ?? null}
                 pendingUiQueue={pendingUiQueue}
+                progress={statusTexts}
                 gitStatus={gitStatus}
                 continueThread={continueThread ? { id: continueThread.id, title: continueThread.title } : null}
-                usageSummary={usageSummary ? {
+                usageState={!usageState || usageState.project !== activeProject?.id ? '加载中' : usageState.failed ? '用量读取失败' : !usageSummary?.calls ? '暂无用量记录' : null}
+                usageSummary={usageState?.project === activeProject?.id && usageSummary?.calls ? {
                   totalTokens: usageSummary.totalTokens,
                   costLabel: usageCostLabel(usageSummary),
                   activeDays: usageDays,
@@ -2128,6 +2474,7 @@ export function App() {
                 linkedPr={linkedPr}
                 onboarding={{ enginesReady, modelReady, hasProject: projects.length > 0, hasThread: threads.length > 0 }}
                 onOpenProject={(projectId) => {
+                  ++navEpochRef.current
                   setActiveProjectId(projectId)
                   void window.agentui.setActiveProject(projectId).catch(reportError)
                 }}
@@ -2136,6 +2483,10 @@ export function App() {
                 onAddProject={() => void handleAddProject()}
                 onOpenSettings={() => openSettings()}
                 onOpenPalette={() => setShowPalette(true)}
+                onOpenStudio={(section) => setStudioSection(section)}
+                onStopThread={(threadId) => { void window.agentui.terminateTask(threadId).catch(reportError) }}
+                onRetryThread={(threadId) => { selectThread(threadId); void window.agentui.retryLastPrompt(threadId).catch(reportError) }}
+                timelines={timelines}
               />
               </>
             ) : null}
@@ -2206,19 +2557,12 @@ export function App() {
                 </div>
               )}
               <div className="composer-wrap">
-                <div className="trust-quick">
-                  <label className="trust-switch">
-                    <Shield size={13} /><span>权限 / 信任模式</span>
-                    <select aria-label="权限 / 信任模式" value={activeProject ? trustPreset : ''} disabled={!activeProject}
-                      title="工具权限在引擎发起审批时生效"
-                      onChange={(event) => {
-                        if (activeProject) void saveProjectTrust(activeProject.id, event.target.value as TrustPreset).catch(reportError)
-                      }}>
-                      {!activeProject && <option value="">请选择项目</option>}
-                      {TRUST_PRESETS.map((preset) => <option key={preset} value={preset}>{TRUST_PRESET_LABELS[preset]}</option>)}
-                    </select>
-                  </label>
-                </div>
+                <HeldSendBar
+                  items={heldForTarget(heldSends, [activeThreadId, activeDraftKey])}
+                  busyIds={retryBusy}
+                  onRetry={(item) => void retryHeldSend(item)}
+                  onRestore={restoreHeldSend}
+                />
                 {showAutocomplete && activeTrigger && (
                   <ComposerAutocomplete
                     kind={activeTrigger.kind}
@@ -2428,12 +2772,12 @@ export function App() {
                         }}>
                       {THINKING_LEVELS.map((level) => <option key={level} value={level}>Thinking · {THINKING_LABELS[level]}</option>)}
                       </select>
-                      <button type="button" className="composer-trust" disabled={!activeProject} title="项目信任设置"
-                      aria-label={activeProject ? `信任模式 ${TRUST_PRESET_LABELS[trustPreset]}` : '信任模式'}
+                      <button type="button" className="composer-trust" disabled={!activeProject}
+                        title={activeProject ? `权限「${TRUST_PRESET_LABELS[trustPreset]}」作用于当前项目。引擎静默执行时，审批层无法拦截。` : '先选择项目'}
+                        aria-label={activeProject ? `权限 ${TRUST_PRESET_LABELS[trustPreset]}，当前项目` : '权限'}
                         onClick={() => { if (activeProject) setTrustProjectId(activeProject.id) }}>
-                      <Shield size={12} />
-                      <span className="composer-trust-full">{activeProject ? TRUST_PRESET_LABELS[trustPreset] : '信任模式'}</span>
-                      {activeProject && <span className="composer-trust-compact" aria-hidden="true">{COMPACT_TRUST_LABELS[trustPreset]}</span>}
+                        <Shield size={12} />
+                        <span>{activeProject ? TRUST_PRESET_LABELS[trustPreset] : '权限'}</span>
                       </button>
                       {activeProject && <button type="button" className="icon-btn composer-worktree"
                         title="工作树 (Ctrl+Shift+W)" aria-label="工作树" onClick={() => openWorkspaceTab('worktrees')}>
@@ -2466,7 +2810,7 @@ export function App() {
               </div>
             </div>}
             </div>
-            {!homeOpen && splitThread && (
+            {splitLive && (
               <div className="split-resize-handle" role="separator" aria-orientation="vertical" aria-label="调整分屏宽度" onPointerDown={startSplitResize} />
             )}
             {!homeOpen && splitThread && (
@@ -2482,14 +2826,28 @@ export function App() {
                 onSwapWithPrimary={swapSplitThreads}
                 onPromoteToPrimary={promoteSplitThread}
                 onClose={() => setSplitThreadId(null)}
+                draft={readComposerDraft(composerDrafts, splitThread.id).text}
+                attachmentCount={readComposerDraft(composerDrafts, splitThread.id).images.length}
+                onDraftChange={(value) => updateComposerDraft(splitThread.id, (current) => ({ text: value, images: current.images }))}
                 onSendPrompt={async (tid, message) => {
-                  const target = threads.find((t) => t.id === tid)
-                  const behavior =
-                    target && (target.status === 'streaming' || target.status === 'starting')
-                      ? conversation.enterWhileRunning
-                      : undefined
-                  await window.agentui.sendPrompt({ threadId: tid, message, streamingBehavior: behavior })
+                  const capture = captureSend(composerDraftsRef.current, tid)
+                  if (!capture || capture.text.trim() !== message.trim()) return
+                  if (capture.images.length) {
+                    setActionError('分屏暂不发送附件。图片仍留在草稿里，请切回主栏发送。')
+                    return
+                  }
+                  const target = threadsRef.current.find((item) => item.id === tid)
+                  const behavior = target && (target.status === 'streaming' || target.status === 'starting')
+                    ? conversation.enterWhileRunning
+                    : undefined
+                  // The same send path as the main composer: shared id for request, optimistic message
+                  // and receipt; a snapshot that does not get through is held for this pane.
+                  await dispatchCapture(capture, { threadId: tid, projectId: target?.projectId ?? null }, behavior)
                 }}
+                heldItems={heldForTarget(heldSends, [splitThread.id])}
+                retryBusyIds={retryBusy}
+                onRetryHeld={(item) => void retryHeldSend(item)}
+                onRestoreHeld={restoreHeldSend}
                 onAbort={async (tid) => {
                   await window.agentui.abortThread(tid)
                   setPendingUiQueue((prev) => pruneUiRequestsForThread(prev, tid))
@@ -2545,6 +2903,15 @@ export function App() {
               onTabChange={openWorkspaceTab}
               onRefresh={() => void refreshGit(effectiveCwd ?? undefined)}
               onRefreshPr={() => void refreshLinkedPr(effectiveCwd ?? undefined, true)}
+              onFileDirtyChange={setFileDirty}
+              onUnsavedChange={(files) => {
+                const named = files.map((file) => {
+                  const project = projects.find((item) => item.path.replace(/\\/g, '/').toLowerCase() === file.cwd.replace(/\\/g, '/').toLowerCase())
+                    ?? projects.find((item) => file.cwd.replace(/\\/g, '/').toLowerCase().startsWith(item.path.replace(/\\/g, '/').toLowerCase()))
+                  return { ...file, projectId: project?.id ?? '', projectName: project?.name ?? file.cwd }
+                })
+                setUnsavedFiles(mergeUnsavedFiles(named))
+              }}
               onClose={() => setShowDiffPanel(false)}
               onInsertDiffComment={appendBlockToComposer}
               onCreateWorktreeThread={async (branchName, baseRef) => {
@@ -2668,6 +3035,68 @@ export function App() {
       )}
 
       {showShortcuts && <ShortcutsModal enterWhileRunning={conversation.enterWhileRunning} onClose={() => setShowShortcuts(false)} />}
+      {studioSection && activeProject && (
+        <StudioPanels key={[studioSection, activeProject.id, activeThreadId].join("/")}
+          section={studioSection}
+          catalogs={catalogs}
+          onOpenThread={selectThread}
+          projectId={activeProject.id}
+          projectPath={activeProject.path}
+          harnesses={HARNESS_IDS.filter((id) => harnesses[id]?.ready)}
+          onClose={() => setStudioSection(null)}
+          onDraft={(text, engine) => {
+            if (engine && engine !== effectiveHarness) {
+              if (activeThread) { setActionError('请先在目标引擎打开会话'); return }
+              setActiveHarness(engine)
+              void window.agentui.setActiveHarness(engine).catch(reportError)
+            }
+            const key = activeThreadId ?? projectDraftKey(activeProject.id)
+            updateComposerDraft(key, (draft) => ({ text: draft.text ? `${draft.text}\n\n${text}` : text, images: draft.images }))
+            setHomeOpen(false)
+            requestAnimationFrame(() => composerRef.current?.focus())
+          }}
+          onCreateThread={async (cwd, harness, options) => {
+            const created = await window.agentui.createThread({
+              projectId: activeProject.id,
+              harness,
+              cwd,
+              background: true,
+              thinkingLevel: options?.thinkingLevel,
+              modelProvider: options?.modelProvider,
+              modelId: options?.modelId,
+            })
+            setThreads((prev) => [created, ...prev])
+            setOpenThreadIds((ids) => ids.includes(created.id) ? ids : [...ids, created.id])
+            return created.id
+          }}
+          onSeedDraft={(threadId, text) => updateComposerDraft(threadId, () => ({ text, images: [] }))}
+          onSendPrompt={(threadId, message) => window.agentui.sendPrompt({ threadId, message })}
+        />
+      )}
+      {quitPrompt && (
+        <div className="ws-choice" role="dialog" aria-label="未保存的文件修改" style={{ position: 'fixed', zIndex: 80, right: 16, bottom: 16, width: 420 }}>
+          <p>这些文件还没保存。继续编辑会留下草稿；只有明确放弃后才会退出。</p>
+          <ul>
+            {unsavedFiles.map((file) => (
+              <li key={`${file.cwd}:${file.path}`}>{file.projectName || '未命名项目'} · {file.path}</li>
+            ))}
+          </ul>
+          <div>
+            <button type="button" className="btn-small" disabled={savingQuit} onClick={() => { setQuitPrompt(false); void window.agentui.cancelQuit() }}>继续编辑</button>
+            <button type="button" className="btn-small" disabled={savingQuit} onClick={() => {
+              setSavingQuit(true)
+              void saveUnsavedBodies().then((result) => {
+                if (!result.ok) {
+                  setActionError(result.failed.join('；') || '保存没有完成，仍留在应用里')
+                  return
+                }
+                void window.agentui.quitDiscardingEdits()
+              }).finally(() => setSavingQuit(false))
+            }}>保存后退出</button>
+            <button type="button" className="btn-small" disabled={savingQuit} onClick={() => void window.agentui.quitDiscardingEdits()}>放弃并退出</button>
+          </div>
+        </div>
+      )}
 
       {trustProjectId && (() => {
         const trustProject = projects.find((p) => p.id === trustProjectId)
@@ -2725,18 +3154,19 @@ export function App() {
             setShowSessionManager(false)
           }}
           onUpdateMeta={async (threadId, patch) => {
+            const epoch = navEpochRef.current
             const updated = await window.agentui.updateThreadMeta(threadId, patch)
-            setThreads((prev) => prev.map((thread) => thread.id === updated.id ? updated : thread))
+            setThreads(prev => prev.map(thread => thread.id === updated.id ? updated : thread))
+            if (!updated.archived) return
+            setOpenThreadIds(ids => ids.filter(id => id !== threadId))
+            setSplitThreadId(id => id === threadId ? null : id)
+            if (activeThreadId === threadId && navEpochRef.current === epoch) {
+              const next = threadsRef.current.find(t => t.id !== threadId && t.projectId === updated.projectId && !t.archived)
+              if (next) selectThread(next.id)
+              else openHome()
+            }
           }}
-          onDelete={async (threadId) => {
-            await window.agentui.deleteThread(threadId)
-            setThreads((prev) => prev.filter((thread) => thread.id !== threadId))
-            setOpenThreadIds((ids) => ids.filter((id) => id !== threadId))
-            updateComposerDraft(threadId, () => EMPTY_COMPOSER_DRAFT)
-            setPendingUiQueue((prev) => pruneUiRequestsForThread(prev, threadId))
-            if (activeThreadId === threadId) openHome()
-            if (splitThreadId === threadId) setSplitThreadId(null)
-          }}
+          onDelete={deleteSession}
           onExport={(threadId, format) => exportSession(threadId, format)}
           onClose={() => setShowSessionManager(false)}
         />

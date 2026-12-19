@@ -321,6 +321,8 @@ export function parseSkillFrontmatter(content: string): { name?: string; descrip
 // ---------------------------------------------------------------------------
 
 export interface UsageFilters {
+  /** 首页只读本地用量，不查询运行进程或引擎账户。 */
+  localOnly?: boolean
   /** YYYY-MM-DD（含）。 */
   from?: string | null
   to?: string | null

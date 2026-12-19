@@ -1,8 +1,8 @@
-import { existsSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, realpathSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, globalShortcut, Menu, nativeImage, nativeTheme, Notification, shell, Tray } from 'electron'
-import type { ThreadStatusUpdate } from '@shared/types'
+import type { ThreadRunStatus, ThreadStatusUpdate } from '@shared/types'
 import { getThemeWindowChrome } from '@shared/themes'
 import { HarnessDiscoveryService } from './discovery'
 import { BrowserCompanionService } from './browser-companion'
@@ -12,13 +12,15 @@ import { EngineMcpService } from './extensions/mcp-service'
 import { EnginePackageService } from './extensions/package-service'
 import { EngineSkillService } from './extensions/skill-service'
 import { GitService } from './git/git-service'
-import { registerIpcHandlers } from './ipc'
+import { listUnsavedEdits, registerIpcHandlers, shouldPromptForUnsavedEdits } from './ipc'
+import { StudioService } from './studio-service'
 import { ModelCatalogService } from './model-catalog'
 import { RuntimeManager } from './rpc/manager'
 import { ScheduleService } from './schedule-service'
 import { SessionSearchService } from './sessions/search-index'
 import { StateStore } from './store'
 import { TerminalService } from './terminal-service'
+import { createTurnHooks, TurnLog } from './turn-hooks'
 import { UsageService } from './usage-service'
 import { WallpaperService } from './wallpaper-service'
 import { WorkspaceBrowserService } from './workspace-browser'
@@ -79,6 +81,56 @@ const terminal = new TerminalService({
   onExit: (event) => sendToWindow('agentui:terminalExit', event),
 })
 
+const RUNNING_STATUSES: ThreadRunStatus[] = ['starting', 'streaming', 'compacting', 'waiting_ui']
+const pathKey = (value: string) => (process.platform === 'win32' ? resolve(value).toLowerCase() : resolve(value))
+
+/** Directories registered to a project: its path, every worktree its sessions run in, and comparison lanes. */
+function projectDirectories(projectId: string): string[] {
+  const snapshot = store.snapshot()
+  const project = snapshot.projects.find((item) => item.id === projectId)
+  if (!project) return []
+  const lanes = studio.listComparisons(projectId).flatMap((record) => record.worktrees.map((lane) => lane.path).filter((path): path is string => Boolean(path)))
+  return [project.path, ...snapshot.threads.filter((thread) => thread.projectId === projectId).map((thread) => thread.cwd), ...lanes]
+}
+
+/** Why a working tree must not be written right now, or null. A session that may still write is a reason. */
+function directoryBusy(cwd: string): string | null {
+  const key = pathKey(cwd)
+  const running = store.snapshot().threads.filter((thread) => pathKey(thread.cwd) === key && RUNNING_STATUSES.includes(thread.status))
+  return running.length ? `有 ${running.length} 个会话正在这个目录里运行（${running.map((thread) => thread.title).join('、')}），结束后才能写回` : null
+}
+
+const studio = new StudioService(
+  store.path,
+  terminal,
+  git,
+  (projectId) => store.snapshot().projects.find((project) => project.id === projectId)?.trustPreset ?? 'approval',
+  {
+    projectRoots: projectDirectories,
+    directoryBusy,
+    // Never rely on a dialog's snapshot of the editor state. Resolve both roots
+    // independently so a nested worktree or a directory alias cannot hide a draft.
+    hasUnsaved: (cwd, path) => {
+      const root = realpathSync(cwd)
+      return listUnsavedEdits().some(file => {
+        const dir = existsSync(file.cwd) ? realpathSync(file.cwd) : file.cwd
+        const target = pathKey(resolve(dir, file.path))
+        return path === undefined
+          ? target.startsWith(pathKey(root) + (process.platform === 'win32' ? '\\' : '/'))
+          : target === pathKey(resolve(root, path))
+      })
+    },
+    threadBelongsTo: (threadId, projectId) => store.snapshot().threads.find((thread) => thread.id === threadId)?.projectId === projectId,
+    threadStatus: (threadId) => {
+      const activity = runtimeManager.threadActivity(threadId)
+      return activity ? { status: activity.status, pendingCount: activity.pendingCount } : null
+    },
+    onVerificationEvent: (event) => sendToWindow('agentui:studioVerification', event),
+    engineReady: (engine) => discovery.snapshot()[engine as keyof ReturnType<typeof discovery.snapshot>]?.ready === true,
+  },
+)
+const turnHooks = createTurnHooks(studio, { log: new TurnLog(join(dirname(store.path), 'turn-log.ndjson')) })
+
 const herdr = new HerdrService({
   onFrame: (event) => sendToWindow('agentui:herdrFrame', event),
   onStreamClosed: (event) => sendToWindow('agentui:herdrStreamClosed', event),
@@ -109,6 +161,11 @@ const runtimeManager = new RuntimeManager(store, discovery, {
       mainWindow.webContents.send('agentui:extensionUiRequest', req)
     }
   },
+  // Checkpoint baseline and automatic verification of a real turn; see turn-hooks.ts.
+  onTurnStarted: turnHooks.onTurnStarted,
+  onTurnPromptReleased: turnHooks.onTurnPromptReleased,
+  onTurnAbandoned: turnHooks.onTurnAbandoned,
+  onTurnFinished: turnHooks.onTurnFinished,
 }, git)
 
 const browserWindowService = new BrowserWindowService({
@@ -171,11 +228,16 @@ function showMainWindow(): void {
   mainWindow.focus()
 }
 
-function taskCounts(): { running: number; waiting: number } {
-  const threads = store.snapshot().threads
+function taskCounts() {
+  const threads = store.snapshot().threads.filter(t => !t.archived)
+  const waiting = threads.filter(t => t.status === 'waiting_ui' || runtimeManager.pendingUiIds(t.id).length > 0)
+  const pending = new Set(waiting.map(t => t.id))
+  const active = threads.filter(t => !pending.has(t.id))
   return {
-    running: threads.filter((thread) => thread.status === 'starting' || thread.status === 'streaming' || thread.status === 'compacting').length,
-    waiting: threads.filter((thread) => thread.status === 'waiting_ui').length,
+    running: active.filter(t => ['starting', 'streaming', 'compacting'].includes(t.status)).length,
+    waiting: waiting.length,
+    interrupted: active.filter(t => t.status === 'disconnected' || t.status === 'error' ||
+      (t.status === 'idle' && t.lastTurnOutcome && t.lastTurnOutcome.outcome !== 'success')).length,
   }
 }
 
@@ -193,8 +255,9 @@ function notifyThreadStatus(update: ThreadStatusUpdate): void {
   } else if ((update.status === 'error' || update.status === 'disconnected') && previous !== update.status) {
     title = 'AgentUI 任务失败'
     body = (update.lastError || `${titleText} 未能完成`).slice(0, 160)
-  } else if (update.status === 'idle' && (previous === 'streaming' || previous === 'compacting' || previous === 'starting')) {
-    title = 'AgentUI 任务完成'
+  } else if (update.lastTurnOutcome && update.lastTurnOutcome.outcome !== 'disconnected') {
+    title = update.lastTurnOutcome.outcome === 'success' ? 'AgentUI 任务完成'
+      : update.lastTurnOutcome.outcome === 'aborted' ? 'AgentUI 任务已停止' : 'AgentUI 任务失败'
   }
   if (!title || !Notification.isSupported()) return
   try {
@@ -212,13 +275,14 @@ function notifyThreadStatus(update: ThreadStatusUpdate): void {
 function refreshTrayMenu(): void {
   if (!tray || tray.isDestroyed()) return
   const enabledCount = scheduleService.snapshot().tasks.filter((t) => t.enabled).length
-  const { running, waiting } = taskCounts()
+  const { running, waiting, interrupted } = taskCounts()
   tray.setToolTip(`AgentUI — 运行中 ${running} · 待审批 ${waiting}`)
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: '显示 AgentUI', click: () => showMainWindow() },
       { label: `运行中任务：${running}`, enabled: false },
       { label: `待审批：${waiting}`, enabled: false },
+      { label: `已中断：${interrupted}`, enabled: false },
       { label: `启用中的定时任务：${enabledCount} 个`, enabled: false },
       { type: 'separator' },
       {
@@ -342,10 +406,16 @@ function createMainWindow(): void {
   }
 
   mainWindow.on('close', (event) => {
-    if (!isQuitting && store.snapshot().appearance.closeToTray) {
+    if (isQuitting) return
+    if (store.snapshot().appearance.closeToTray) {
       event.preventDefault()
       syncTray()
       mainWindow?.hide()
+      return
+    }
+    if (shouldPromptForUnsavedEdits()) {
+      event.preventDefault()
+      sendToWindow('agentui:confirmQuit', listUnsavedEdits())
     }
   })
 
@@ -377,9 +447,11 @@ void app.whenReady().then(async () => {
     sessionSearch,
     scheduleService,
     wallpaper,
-    onAppearanceChanged: () => {
+    studio,
+    onAppearanceChanged: (appearance) => {
       syncTray()
       syncWindowChrome()
+      sendToWindow('agentui:appearance', appearance)
     },
   })
   browserWindowService.register()
@@ -405,6 +477,17 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', (event) => {
   if (isQuitting) return
+  if (shouldPromptForUnsavedEdits()) {
+    event.preventDefault()
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (!mainWindow.isVisible()) mainWindow.show()
+      mainWindow.focus()
+    } else {
+      createMainWindow()
+    }
+    sendToWindow('agentui:confirmQuit', listUnsavedEdits())
+    return
+  }
   event.preventDefault()
   isQuitting = true
   globalShortcut.unregisterAll()

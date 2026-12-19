@@ -1,7 +1,13 @@
 import type { ReactNode } from 'react'
 
 export function errorText(error: unknown) {
-  return (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+  let text = error instanceof Error ? error.message : String(error)
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = text.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, '')
+    if (next === text) break
+    text = next
+  }
+  return text.replace(/^(?:Error:\s*)+/, '').trim()
 }
 
 export function SettingsRow({ id, label, description, children }: { id: string; label: string; description: string; children: ReactNode }) {

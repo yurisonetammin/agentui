@@ -315,6 +315,8 @@ export function DiffPanel({
   onRemoveWorktree,
   onReferenceFile,
   onInsertDiffComment,
+  onFileDirtyChange,
+  onUnsavedChange,
 }: {
   cwd: string
   repoRoot?: string
@@ -336,6 +338,8 @@ export function DiffPanel({
   onRemoveWorktree: (worktreePath: string) => Promise<void>
   onReferenceFile?: (relPath: string) => void
   onInsertDiffComment?: (formatted: string) => void
+  onFileDirtyChange?: (dirty: boolean) => void
+  onUnsavedChange?: (files: { cwd: string; path: string }[]) => void
 }) {
   const [selected, setSelected] = useState<GitFileChange | null>(null)
   const [diffText, setDiffText] = useState('')
@@ -536,7 +540,7 @@ export function DiffPanel({
                 <DiffLines diffText={turnDiff.text} viewMode={diffViewMode} onInsertComment={onInsertDiffComment} />
               </div>
             )
-            : <p className="panel-placeholder">本回合的差异预览已不可用。</p>}
+            : <p className="panel-placeholder">本回合的差异预览已不可用。这不是当前工作区的差异，没有用工作区 Diff 代替。</p>}
         </>
       ) : (activeTab === 'changes' || activeTab === 'worktrees') && (!status?.isRepo ? (
         <div style={{ padding: 18, color: 'var(--text-muted)' }}>
@@ -927,7 +931,7 @@ export function DiffPanel({
       ))}
 
       <div className="ws-panel-slot" hidden={activeTab !== 'files'}>
-        {cwd ? <WorkspaceFilesPanel cwd={cwd} onReferenceFile={onReferenceFile} /> : <p className="panel-placeholder">请选择一个项目。</p>}
+        {cwd ? <WorkspaceFilesPanel cwd={cwd} onReferenceFile={onReferenceFile} onDirtyChange={onFileDirtyChange} onUnsavedChange={onUnsavedChange} /> : <p className="panel-placeholder">请选择一个项目。</p>}
       </div>
       <div className="ws-panel-slot" hidden={activeTab !== 'browser'}>{browser}</div>
     </aside>

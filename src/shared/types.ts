@@ -165,6 +165,30 @@ export interface ThreadEntry {
   tags?: string[]
   pinned?: boolean
   archived?: boolean
+  /** Set by the main process when a turn actually ends. Reading history does not set this. */
+  lastTurnEndedAt?: number | null
+  /** Authoritative end state of the last real turn; written only by the main process, never inferred from history. */
+  lastTurnOutcome?: TurnOutcomeRecord | null
+  taskStartedAt?: number | null
+  /** The last unexpected loss of the engine process, kept across restarts so the interruption can be shown with its reason. */
+  lastDisconnect?: { reason: string; at: number; wasStreaming: boolean } | null
+}
+
+export type TurnOutcome = 'success' | 'failed' | 'aborted' | 'disconnected'
+
+export const TURN_OUTCOME_LABELS: Record<TurnOutcome, string> = {
+  success: '成功',
+  failed: '失败',
+  aborted: '已停止',
+  disconnected: '断线',
+}
+
+export interface TurnOutcomeRecord {
+  turnId: string
+  outcome: TurnOutcome
+  endedAt: number
+  /** Engine or runtime reason for a failed / disconnected turn; null otherwise. */
+  reason: string | null
 }
 
 export interface ImageAttachment {
@@ -195,6 +219,8 @@ export interface WorkspaceFileContent {
   truncated: boolean
   binary: boolean
   language?: string
+  /** SHA-256 of the original file bytes. Absent when the file is too large to hash here. */
+  revision?: string | null
 }
 
 export type ExternalEditorId = 'vscode' | 'cursor' | 'explorer'
@@ -217,6 +243,8 @@ export interface TerminalExitEvent {
   code: number | null
   signal: string | null
   timedOut: boolean
+  /** True when the run ended because it was stopped by the user or the app, not on its own. */
+  cancelled: boolean
 }
 
 export interface BrowserEgoStatus {
@@ -370,6 +398,7 @@ export type TimelineItem =
   | {
       id: string
       role: 'change-summary'
+      turnId?: string
       changes: GitTurnChanges
       timestamp: number
     }
@@ -484,9 +513,14 @@ export interface ThreadStatusUpdate {
   modelId?: string | null
   thinkingLevel?: ThinkingLevel
   statusText?: string | null
+  /** Present when this update is caused by a real turn end. */
+  lastTurnOutcome?: TurnOutcomeRecord | null
+  taskStartedAt?: number | null
 }
 
 export interface CreateThreadInput {
+  /** Background lanes must not replace the active session. */
+  background?: boolean
   projectId: string
   harness: HarnessId
   title?: string
@@ -505,6 +539,14 @@ export interface SendPromptInput {
   message: string
   images?: ImageAttachment[]
   streamingBehavior?: 'steer' | 'followUp'
+  /** Id the renderer chose for this request; the optimistic user item is `usr-<sendId>` and the receipt returns it. */
+  sendId?: string
+}
+
+/** Confirms that one request was handed to the engine: the same `sendId` it was sent with, and the turn it started. */
+export interface SendReceipt {
+  sendId: string | null
+  turnId: string | null
 }
 
 export interface CustomWallpaperInfo {
@@ -542,7 +584,7 @@ export interface AgentUiApi {
   pickExecutable(): Promise<string | null>
   addProject(dirPath: string): Promise<ProjectEntry>
   removeProject(projectId: string): Promise<void>
-  setActiveProject(projectId: string | null): Promise<void>
+  setActiveProject(projectId: string | null): Promise<{ activeProjectId: string | null; activeThreadId: string | null }>
   setProjectTrust(projectId: string, preset: import('./tool-policy').TrustPreset): Promise<ProjectEntry>
   setProjectRules(projectId: string, rules: import('./tool-policy').ToolPermissionRule[]): Promise<ProjectEntry>
   addThreadSessionRule(
@@ -552,12 +594,13 @@ export interface AgentUiApi {
   getThreadSessionRules(threadId: string): Promise<import('./tool-policy').ToolPermissionRule[]>
   clearThreadSessionRules(threadId: string): Promise<void>
   createThread(input: CreateThreadInput): Promise<ThreadEntry>
-  deleteThread(threadId: string): Promise<void>
-  setActiveThread(threadId: string | null): Promise<void>
+  deleteThread(threadId: string): Promise<{ activeProjectId: string | null; activeThreadId: string | null }>
+  setActiveThread(threadId: string | null): Promise<{ activeProjectId: string | null; activeThreadId: string | null }>
   updateThreadMeta(threadId: string, patch: Partial<Pick<ThreadEntry, 'title' | 'harness' | 'modelProvider' | 'modelId' | 'thinkingLevel' | 'tags' | 'pinned' | 'archived'>>): Promise<ThreadEntry>
   getThreadTimeline(threadId: string): Promise<TimelineItem[]>
   getThreadTurnDiff(threadId: string, summaryId: string): Promise<string | null>
-  sendPrompt(input: SendPromptInput): Promise<void>
+  sendPrompt(input: SendPromptInput): Promise<SendReceipt>
+  terminateTask(threadId: string): Promise<void>
   abortThread(threadId: string): Promise<void>
   reconnectThread(threadId: string): Promise<void>
   retryLastPrompt(threadId: string): Promise<void>
@@ -568,7 +611,17 @@ export interface AgentUiApi {
   listWorkspaceFiles(cwd: string, query?: string): Promise<WorkspaceFileEntry[]>
   listWorkspaceDir(cwd: string, relPath?: string): Promise<WorkspaceDirEntry[]>
   readWorkspaceFile(cwd: string, relPath: string): Promise<WorkspaceFileContent>
-  writeWorkspaceFile(cwd: string, relPath: string, content: string): Promise<{ path: string; sizeBytes: number }>
+  setUnsavedEdits(files: import('./unsaved-edits').UnsavedFileRef[]): Promise<import('./unsaved-edits').UnsavedFileRef[]>
+  cancelQuit(): Promise<import('./unsaved-edits').UnsavedFileRef[]>
+  quitDiscardingEdits(): Promise<void>
+  onConfirmQuit(cb: (files: import('./unsaved-edits').UnsavedFileRef[]) => void): () => void
+  onAppearance(cb: (appearance: import('./settings').AppearanceSettings) => void): () => void
+  writeWorkspaceFile(
+    cwd: string,
+    relPath: string,
+    content: string,
+    expectedRevision: string,
+  ): Promise<import('./file-edit').WorkspaceFileWriteResult>
   listExternalEditors(): Promise<ExternalEditorInfo[]>
   openInExternalEditor(
     cwd: string,
@@ -669,4 +722,52 @@ export interface AgentUiApi {
   schedulesRunNow(taskId: string): Promise<import('./scheduler').ScheduleRunRecord>
   schedulesPrimeHeartbeat(): Promise<import('./scheduler').PrimeHeartbeatStatus>
   onScheduleUpdated(cb: (snapshot: import('./scheduler').ScheduleSnapshot) => void): () => void
+
+  // ── Studio：验证、检查点、对比、记忆、模板。失败时 preload 抛出带 `failure`（StudioFailure）的 Error ──
+  studioVerification(projectId: string): Promise<import('./studio-contract').VerificationSnapshot>
+  studioSaveVerification(projectId: string, steps: import('./verification').VerificationStep[], enabled: boolean, approve: boolean, cwd: string): Promise<import('./studio-contract').VerificationSnapshot>
+  /** Manual run of one saved step. `automatic` is decided in the main process and cannot be passed from the page. */
+  studioRunVerification(input: { projectId: string; cwd: string; stepId: string; acknowledgedHighRisk?: boolean; acknowledgedCommand?: string | null; expectedCommand?: string; threadId?: string | null }): Promise<import('./studio-contract').RunVerificationOutcome>
+  studioRunSavedSteps(input: { projectId: string; cwd: string; selectedIds?: string[]; commands: { id: string; command: string }[]; threadId?: string | null }): Promise<import('./studio-contract').RunStepsOutcome>
+  studioCancelVerification(runId: string): Promise<{ cancelled: boolean; reason?: string }>
+  onStudioVerificationEvent(callback: (event: import('./studio-contract').VerificationEvent) => void): () => void
+  studioMemories(projectId: string): Promise<{ records: import('./studio-contract').MemoryView[]; enabledIds: string[] }>
+  studioAddMemory(input: { projectId: string; kind: import('./project-memory').MemoryKind; body: string; source?: string }): Promise<import('./studio-contract').MemoryView>
+  /** `projectId` is the project the request is made for; a memory of another project is refused. */
+  studioUpdateMemory(id: string, patch: { projectId: string; body?: string; enabled?: boolean; kind?: import('./project-memory').MemoryKind }): Promise<import('./studio-contract').MemoryUpdateView>
+  studioDeleteMemory(id: string, projectId: string): Promise<void>
+  studioClearMemories(projectId: string): Promise<{ removed: number }>
+  /** Turns text the user selected into disabled candidates; nothing becomes an active memory here. */
+  studioSuggestMemories(input: { projectId: string; texts: string[]; source: string }): Promise<{ added: import('./studio-contract').MemoryView[]; skippedTooLong: number; duplicates: number }>
+  studioTemplateBody(id: string): Promise<string | null>
+  studioSaveTemplateBody(id: string, body: string): Promise<string>
+  studioResetTemplateBody(id: string): Promise<void>
+  studioTemplateVariables(id: string): Promise<Record<string, string>>
+  studioSaveTemplateVariables(id: string, values: Record<string, string>): Promise<Record<string, string>>
+  studioCheckpointPolicy(projectId: string): Promise<import('./studio-contract').RetentionPolicyView>
+  studioSetCheckpointSource(projectId: string, keep: boolean): Promise<import('./studio-contract').RetentionPolicyView>
+  studioCaptureCheckpoint(input: { projectId: string; cwd: string; threadId?: string | null }): Promise<import('./studio-contract').CheckpointCaptureOutcome>
+  studioListCheckpoints(projectId: string): Promise<import('./studio-contract').CheckpointListView[]>
+  studioCheckpointDetail(id: string, projectId: string): Promise<import('./studio-contract').CheckpointDetailView>
+  studioCheckpointEntryPreview(id: string, projectId: string, path: string): Promise<import('./studio-contract').RestoreTextPreview>
+  studioPruneCheckpoints(projectId: string, keep?: number): Promise<{ removed: number; kept: number }>
+  studioClearCheckpoints(projectId: string, scope: 'turn' | 'manual' | 'all'): Promise<{ removed: number }>
+  studioMarkCheckpointReview(id: string, projectId: string, review: 'unreviewed' | 'reviewing' | 'reviewed'): Promise<void>
+  studioPreviewRestore(input: { projectId: string; id: string; selected: string[]; confirmDeletes?: string[]; unsavedPaths?: string[] }): Promise<import('./studio-contract').RestorePreview>
+  /** The token of the preview the user confirmed; the main process refuses when anything it covers changed. */
+  studioRestoreCheckpoint(input: { projectId: string; id: string; selected: string[]; token: string; confirmDeletes: string[]; unsavedPaths?: string[] }): Promise<import('./studio-contract').RestoreOutcome>
+  studioUndoCheckpoint(input: { projectId: string; id: string; opId?: string | null }): Promise<import('./studio-contract').RestoreOutcome>
+  studioPendingOps(projectId: string): Promise<import('./studio-contract').PendingOpView[]>
+  studioRecoverOp(input: { projectId: string; opId: string; action: 'rollback' | 'keep' }): Promise<import('./studio-contract').RestoreOutcome>
+  studioComparisons(projectId: string): Promise<import('./compare-plan').CompareRecord[]>
+  studioPreviewComparison(input: { projectId: string; cwd: string; task: string; engines: [string, string] }): Promise<import('./studio-contract').ComparePreviewView>
+  studioStartComparison(input: { projectId: string; cwd: string; task: string; engines: [string, string]; baseline: string; previewToken?: string | null }): Promise<import('./compare-plan').CompareRecord>
+  studioAttachComparison(comparisonId: string, engine: string, threadId: string): Promise<import('./compare-plan').CompareRecord>
+  studioCompareLanes(comparisonId: string): Promise<import('./studio-contract').CompareLanesView>
+  studioPlanAdoption(input: { projectId: string; comparisonId: string; engine: string; confirmDeletes?: string[]; unsavedPaths?: string[]; selectedPaths?: string[] }): Promise<import('./studio-contract').AdoptPreview>
+  studioAdoptComparison(input: { projectId: string; comparisonId: string; engine: string; token: string; confirmDeletes: string[]; unsavedPaths?: string[]; selectedPaths?: string[] }): Promise<import('./studio-contract').AdoptOutcome>
+  studioCleanupPreview(comparisonId: string): Promise<import('./studio-contract').CleanupPreview>
+  studioCleanupComparison(comparisonId: string, token: string): Promise<import('./studio-contract').CleanupOutcome>
+  /** Removes the project's stored checkpoints, memories, results and comparisons; existing worktrees are refused, never deleted. */
+  studioClearProjectData(projectId: string): Promise<{ removed: { checkpoints: number; memories: number; results: number; comparisons: number }; refused: string[] }>
 }

@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { TerminalExitEvent, TerminalOutputEvent } from '../src/shared/types'
 import { WorkspaceBrowserService } from '../electron/main/workspace-browser'
 import { TerminalService } from '../electron/main/terminal-service'
@@ -126,5 +126,31 @@ describe('TerminalService', () => {
     await svc.stop(runId)
     const exit = await waitForExit(exits, runId)
     expect(exit.timedOut).toBe(false)
+    expect(exit.cancelled).toBe(true)
   })
+
+  it.runIf(process.platform === 'win32')('stops both cmd and its verified child before either can write again', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agentui-term-tree-'))
+    const { svc, exits } = makeService()
+    writeFileSync(join(dir, 'child.cjs'), [
+      "const fs = require('node:fs')",
+      "fs.writeFileSync('pid.txt', String(process.pid))",
+      "setTimeout(() => fs.writeFileSync('late-child.txt', 'late'), 25000)",
+    ].join('\n'))
+    const runId = svc.start(dir, `"${process.execPath}" child.cjs & echo late>late-shell.txt`)
+    try {
+      await vi.waitFor(() => expect(existsSync(join(dir, 'pid.txt'))).toBe(true), { timeout: 5000 })
+      const pid = Number(readFileSync(join(dir, 'pid.txt'), 'utf8'))
+      expect(pid).toBeGreaterThan(0)
+      process.kill(pid, 0)
+      await svc.stop(runId)
+      const outcome = await waitForExit(exits, runId, 10000)
+      expect(outcome.cancelled).toBe(true)
+      expect(() => process.kill(pid, 0)).toThrow()
+      expect(existsSync(join(dir, 'late-child.txt'))).toBe(false)
+      expect(existsSync(join(dir, 'late-shell.txt'))).toBe(false)
+    } finally {
+      await svc.stopAll()
+    }
+  }, 20_000)
 })

@@ -1,3 +1,22 @@
+.home-titlebar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  max-height: 120px;
+  margin: 0 0 16px;
+}
+.home-titlebar h1 { margin: 0; font-size: 22px; line-height: 1.25; font-weight: 650; }
+.home-titlebar p {
+  margin: 4px 0 0;
+  max-width: 640px;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .home-dashboard {
   flex: 1;
   min-width: 0;
@@ -1240,4 +1259,14 @@
   scroll-behavior: auto !important;
   animation: none !important;
   transition: none !important;
+}
+
+.home-task-filters, .home-task-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.home-task-filters { flex-wrap: wrap; margin-bottom: 8px; }
+.home-task-filters select { min-height: 34px; min-width: 0; flex: 1 1 110px; color: inherit; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
+.home-task-row .home-task-item { flex: 1; min-width: 0; }
+.home-task-row .btn-small { min-height: 34px; flex-shrink: 0; }
+
+@media (max-height: 760px) {
+  .home-thread-item { padding-block: 8px; }
 }

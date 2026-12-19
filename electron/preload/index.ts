@@ -18,6 +18,7 @@ import type {
   UsageFilters,
 } from '@shared/types'
 import type { ExtensionEngine } from '@shared/extensions'
+import type { StudioFailure, StudioReply } from '@shared/studio-contract'
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
   const listener = (_event: Electron.IpcRendererEvent, payload: T) => cb(payload)
@@ -62,6 +63,7 @@ const api: AgentUiApi = {
   getThreadTimeline: (threadId: string) => ipcRenderer.invoke('threads:getTimeline', threadId),
   getThreadTurnDiff: (threadId: string, summaryId: string) => ipcRenderer.invoke('threads:getTurnDiff', threadId, summaryId),
   sendPrompt: (input: SendPromptInput) => ipcRenderer.invoke('threads:sendPrompt', input),
+  terminateTask: (threadId: string) => ipcRenderer.invoke('threads:terminateTask', threadId),
   abortThread: (threadId: string) => ipcRenderer.invoke('threads:abort', threadId),
   reconnectThread: (threadId: string) => ipcRenderer.invoke('threads:reconnect', threadId),
   retryLastPrompt: (threadId: string) => ipcRenderer.invoke('threads:retryLastPrompt', threadId),
@@ -73,9 +75,14 @@ const api: AgentUiApi = {
     ipcRenderer.invoke('threads:respondUi', threadId, response),
   listWorkspaceFiles: (cwd: string, query?: string) => ipcRenderer.invoke('workspace:listFiles', cwd, query),
   listWorkspaceDir: (cwd: string, relPath?: string) => ipcRenderer.invoke('workspace:listDir', cwd, relPath),
+  setUnsavedEdits: (files: import('@shared/unsaved-edits').UnsavedFileRef[]) => ipcRenderer.invoke('app:setUnsavedEdits', files),
+  cancelQuit: () => ipcRenderer.invoke('app:cancelQuit'),
+  quitDiscardingEdits: () => ipcRenderer.invoke('app:quitDiscardingEdits'),
+  onConfirmQuit: (cb: (files: import('@shared/unsaved-edits').UnsavedFileRef[]) => void) => subscribe('agentui:confirmQuit', cb),
+  onAppearance: (cb: (appearance: import('@shared/settings').AppearanceSettings) => void) => subscribe('agentui:appearance', cb),
   readWorkspaceFile: (cwd: string, relPath: string) => ipcRenderer.invoke('workspace:readFile', cwd, relPath),
-  writeWorkspaceFile: (cwd: string, relPath: string, content: string) =>
-    ipcRenderer.invoke('workspace:writeFile', cwd, relPath, content),
+  writeWorkspaceFile: (cwd: string, relPath: string, content: string, expectedRevision: string) =>
+    ipcRenderer.invoke('workspace:writeFile', cwd, relPath, content, expectedRevision),
   listExternalEditors: () => ipcRenderer.invoke('workspace:listEditors'),
   openInExternalEditor: (cwd: string, relPath: string, line?: number, editor?: 'vscode' | 'cursor' | 'explorer') =>
     ipcRenderer.invoke('workspace:openExternal', cwd, relPath, line, editor),
@@ -192,6 +199,65 @@ const api: AgentUiApi = {
   schedulesPrimeHeartbeat: () => ipcRenderer.invoke('schedules:primeHeartbeat'),
   onScheduleUpdated: (cb: (snapshot: import('@shared/scheduler').ScheduleSnapshot) => void) =>
     subscribe('agentui:scheduleUpdated', cb),
+  studioVerification: (projectId: string) => studioCall('studio:verification', projectId),
+  studioSaveVerification: (projectId: string, steps: Parameters<AgentUiApi['studioSaveVerification']>[1], enabled: boolean, approve: boolean, cwd: string) =>
+    studioCall('studio:saveVerification', projectId, steps, enabled, approve, cwd),
+  studioRunVerification: (input) => studioCall('studio:runVerification', input),
+  studioRunSavedSteps: (input) => studioCall('studio:runSavedSteps', input),
+  studioCancelVerification: (runId: string) => studioCall('studio:cancelVerification', runId),
+  onStudioVerificationEvent: (cb) => subscribe('agentui:studioVerification', cb),
+  studioMemories: (projectId: string) => studioCall('studio:memories', projectId),
+  studioAddMemory: (input) => studioCall('studio:addMemory', input),
+  studioUpdateMemory: (id: string, patch) => studioCall('studio:updateMemory', id, patch),
+  studioDeleteMemory: (id: string, projectId: string) => studioCall('studio:deleteMemory', id, projectId),
+  studioClearMemories: (projectId: string) => studioCall('studio:clearMemories', projectId),
+  studioSuggestMemories: (input) => studioCall('studio:suggestMemories', input),
+  studioTemplateBody: (id: string) => studioCall('studio:templateBody', id),
+  studioSaveTemplateBody: (id: string, body: string) => studioCall('studio:saveTemplateBody', id, body),
+  studioResetTemplateBody: (id: string) => studioCall('studio:resetTemplateBody', id),
+  studioTemplateVariables: (id: string) => studioCall('studio:templateVariables', id),
+  studioSaveTemplateVariables: (id: string, values: Record<string, string>) => studioCall('studio:saveTemplateVariables', id, values),
+  studioCheckpointPolicy: (projectId: string) => studioCall('studio:checkpointPolicy', projectId),
+  studioSetCheckpointSource: (projectId: string, keep: boolean) => studioCall('studio:setCheckpointSource', projectId, keep),
+  studioCaptureCheckpoint: (input) => studioCall('studio:captureCheckpoint', input),
+  studioListCheckpoints: (projectId: string) => studioCall('studio:listCheckpoints', projectId),
+  studioCheckpointDetail: (id: string, projectId: string) => studioCall('studio:checkpointDetail', id, projectId),
+  studioCheckpointEntryPreview: (id: string, projectId: string, path: string) => studioCall('studio:checkpointEntryPreview', id, projectId, path),
+  studioPruneCheckpoints: (projectId: string, keep?: number) => studioCall('studio:pruneCheckpoints', projectId, keep),
+  studioClearCheckpoints: (projectId: string, scope: 'turn' | 'manual' | 'all') => studioCall('studio:clearCheckpoints', projectId, scope),
+  studioMarkCheckpointReview: (id: string, projectId: string, review) => studioCall('studio:markCheckpointReview', id, projectId, review),
+  studioPreviewRestore: (input) => studioCall('studio:previewRestore', input),
+  studioRestoreCheckpoint: (input) => studioCall('studio:restoreCheckpoint', input),
+  studioUndoCheckpoint: (input) => studioCall('studio:undoCheckpoint', input),
+  studioPendingOps: (projectId: string) => studioCall('studio:pendingOps', projectId),
+  studioRecoverOp: (input) => studioCall('studio:recoverOp', input),
+  studioComparisons: (projectId: string) => studioCall('studio:comparisons', projectId),
+  studioPreviewComparison: (input) => studioCall('studio:previewComparison', input),
+  studioStartComparison: (input) => studioCall('studio:startComparison', input),
+  studioAttachComparison: (comparisonId: string, engine: string, threadId: string) => studioCall('studio:attachComparison', comparisonId, engine, threadId),
+  studioCompareLanes: (comparisonId: string) => studioCall('studio:compareLanes', comparisonId),
+  studioPlanAdoption: (input) => studioCall('studio:planAdoption', input),
+  studioAdoptComparison: (input) => studioCall('studio:adoptComparison', input),
+  studioCleanupPreview: (comparisonId: string) => studioCall('studio:cleanupPreview', comparisonId),
+  studioCleanupComparison: (comparisonId: string, token: string) => studioCall('studio:cleanupComparison', comparisonId, token),
+  studioClearProjectData: (projectId: string) => studioCall('studio:clearProjectData', projectId),
+}
+
+/**
+ * Every Studio call arrives as `{ ok, value | failure }`. A failure is re-thrown here as an Error that
+ * carries the StudioFailure, so the page sees typed values on success and a real exception otherwise.
+ */
+async function studioCall<T>(channel: string, ...args: unknown[]): Promise<T> {
+  const reply = (await ipcRenderer.invoke(channel, ...args)) as StudioReply<T> | undefined
+  if (!reply || typeof reply !== 'object' || !('ok' in reply)) {
+    throw studioError({ code: 'failed', message: '主进程没有返回有效结果' })
+  }
+  if (reply.ok) return reply.value
+  throw studioError(reply.failure ?? { code: 'failed', message: '操作失败' })
+}
+
+function studioError(failure: StudioFailure): Error & { failure: StudioFailure } {
+  return Object.assign(new Error(failure.message || '操作失败'), { failure })
 }
 
 contextBridge.exposeInMainWorld('agentui', api)

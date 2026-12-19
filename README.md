@@ -9,19 +9,23 @@
 
 ---
 
-## 0.3.0 更新亮点
+## 0.4.0 更新亮点
 
-- **首页与任务中心**汇总最近项目和会话、待审批请求、运行中的任务、Git 变更、关联 PR 与用量。侧栏顶部可在已连接的引擎之间切换。
-- **会话标签与布局记忆**支持拖动排序、关闭和分屏。每个项目单独记住打开的会话、侧栏宽度、分屏比例和工具面板状态。
-- **会话管理与协作**支持置顶、归档、打标签、导出 Markdown 或 HTML，以及搜索当前会话。Quick Chat 可在后台发起任务，`@session` 可引用其他会话的近期对话，Agent Hub 可查看当前会话的主 Agent 与子 Agent 状态。
-- **外观与布局**提供 8 套深浅配色、6 种渐变背景、自定义壁纸和毛玻璃调节。主题编辑器支持实时预览和 JSON 导入导出，也可调整界面字号、信息密度、圆角和专注模式。
+- **工作台和任务中心**支持按项目、引擎、状态筛选，合并同会话的待审批请求，显示中断原因和本地用量。
+- **文件与草稿保护**按版本保存文件，检测外部改动。退出时逐项检查未保存文件。会话切换、分屏交换和发送重试会保留新草稿和附件。
+- **项目验证**支持单步、顺序、停止与失败重试。自动验证默认关闭。修改命令、目录或权限后需重新确认。命令在本地直接执行，运行前请核对目录和命令内容。
+- **回合检查点**按项目选择是否留存源码。开启后可查看基线、回合结束和当前文件，预览恢复范围并单独确认删除。敏感文件过滤不能保证识别所有机密，请按项目选择是否开启。
+- **双路对比**以同一基线准备两个独立工作树，可选择各路模型、查看差异、检查冲突和采用方案。
+- **项目记忆与工作流模板**支持候选审批、手动选择、草稿预览和验证计划。放入草稿不会自动发送。
 
 ## Windows x64 安装
 
+从 [GitHub Release](https://github.com/yurisonetammin/agentui/releases/tag/v0.4.0) 下载对应文件。可用 PowerShell 运行 `Get-FileHash .\AgentUI-Setup-0.4.0-x64.exe -Algorithm SHA256`，与同页的 `SHA256SUMS.txt` 对照。
+
 | 产物 | 使用方式 |
 | :--- | :--- |
-| `AgentUI-Setup-0.3.0-x64.exe` | 运行 NSIS 安装向导，可选择安装目录并创建桌面与开始菜单快捷方式，支持卸载 |
-| `AgentUI-Portable-0.3.0-x64.exe` | 双击运行，无需安装 |
+| `AgentUI-Setup-0.4.0-x64.exe` | 运行 NSIS 安装向导，可选择安装目录并创建桌面与开始菜单快捷方式，支持卸载 |
+| `AgentUI-Portable-0.4.0-x64.exe` | 双击运行，无需安装 |
 
 首次启动后添加项目目录，再在「设置 → 引擎与模型」检测已安装的 CLI 或指定其路径。
 
@@ -130,7 +134,7 @@ npm test                       # 运行 Vitest 单元测试套件
 npm run build                  # 构建生产产物至 out/
 npm run test:e2e               # 运行 Playwright Electron 端到端回归测试
 npm run dist:win               # 构建并打包 Windows NSIS 安装包与绿色便携包至 release/
-npm run version:set -- 0.3.0   # 同步更新版本号（支持 semver / patch / minor / major / --print）
+npm run version:set -- 0.4.0   # 同步更新版本号（支持 semver / patch / minor / major / --print）
 ```
 
 ### Windows 环境与验证提示
@@ -140,10 +144,10 @@ npm run version:set -- 0.3.0   # 同步更新版本号（支持 semver / patch /
   $env:ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/"
   npm install
   ```
-- 默认输出目录为 `release/`。以下命令将 `0.3.0` 的两种分发包与 `win-unpacked/AgentUI.exe` 输出到 `release/v0.3.0/`，并对解包版运行端到端测试。
+- 默认输出目录为 `release/`。以下命令将 `0.4.0` 的两种分发包与 `win-unpacked/AgentUI.exe` 输出到 `release/v0.4.0/`，并对解包版运行端到端测试。
   ```powershell
-  npm run dist:win -- --publish never --config.directories.output=release/v0.3.0
-  $env:AGENTUI_E2E_EXECUTABLE=(Resolve-Path 'release/v0.3.0/win-unpacked/AgentUI.exe').Path
+  npm run dist:win -- --publish never --config.directories.output=release/v0.4.0
+  $env:AGENTUI_E2E_EXECUTABLE=(Resolve-Path 'release/v0.4.0/win-unpacked/AgentUI.exe').Path
   npm run test:e2e
   ```
 - **状态隔离**：自动化测试或临时试跑可设置 `AGENTUI_STATE_PATH` 指向临时路径，避免影响默认的 `~/.agentui/state.json`、`schedules.json` 与 `session-index.json`。

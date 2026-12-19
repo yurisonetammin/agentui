@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
 import { release } from 'node:os'
 import { basename, resolve } from 'node:path'
+import { isPathInside } from './process-utils'
 import { app, dialog, ipcMain, nativeTheme, shell, type BrowserWindow } from 'electron'
 import type { AppDiagnostics } from '@shared/diagnostics'
 import {
@@ -11,6 +12,7 @@ import {
   type GitPrCreateInput,
 } from '@shared/git-pr'
 import { normalizeCustomThemeList } from '@shared/custom-theme'
+import { fallbackAfterProjectRemove, fallbackAfterThreadDelete, selectPrimaryThread } from '@shared/project-navigation'
 import { normalizeThreadTags } from '@shared/session-meta'
 import { normalizeAppearance, normalizeConversation, normalizeHarnessDefaults, type AppearanceSettings, type ConversationSettings, type HarnessDefaults } from '@shared/settings'
 import {
@@ -27,6 +29,7 @@ import {
 import { isTrustPreset, normalizePermissionRules, type ToolPermissionRule } from '@shared/tool-policy'
 import { isExtensionEngine, type ExtensionEngine, type McpAddInput, type UsageFilters } from '@shared/extensions'
 import { HERDR_AGENT_KINDS, type HerdrAssociation, type HerdrAttachOptions, type HerdrLaunchKind, type HerdrSessionMode } from '@shared/herdr'
+import { isStudioFailure, studioFailure, type StudioReply } from '@shared/studio-contract'
 import type { UpsertScheduledTaskInput } from '@shared/scheduler'
 import type { HarnessDiscoveryService } from './discovery'
 import type { BrowserCompanionService } from './browser-companion'
@@ -49,6 +52,19 @@ import type { WallpaperService } from './wallpaper-service'
 import type { WorkspaceBrowserService } from './workspace-browser'
 import type { WorkspaceFileService } from './workspace-files'
 
+import { mergeUnsavedFiles, shouldBlockQuit, type UnsavedFileRef } from '@shared/unsaved-edits'
+
+let unsavedFiles: UnsavedFileRef[] = []
+let quitDespiteEdits = false
+
+export function shouldPromptForUnsavedEdits(): boolean {
+  return shouldBlockQuit(unsavedFiles, quitDespiteEdits)
+}
+
+export function listUnsavedEdits(): UnsavedFileRef[] {
+  return unsavedFiles
+}
+
 export function registerIpcHandlers(deps: {
   getWindow: () => BrowserWindow | null
   store: StateStore
@@ -69,12 +85,13 @@ export function registerIpcHandlers(deps: {
   sessionSearch: SessionSearchService
   scheduleService: ScheduleService
   wallpaper: WallpaperService
+  studio: import('./studio-service').StudioService
   onAppearanceChanged?: (appearance: AppearanceSettings) => void
 }): void {
   const {
     getWindow, store, discovery, models, git, workspaceFiles, workspaceBrowser,
     browserCompanion, browserWindow, engineMcp, enginePackages, engineSkills, usage, terminal, herdr, runtimeManager,
-    sessionSearch, scheduleService, wallpaper, onAppearanceChanged,
+    sessionSearch, scheduleService, wallpaper, studio, onAppearanceChanged,
   } = deps
   const pendingPathUpdates = new Map<HarnessId, symbol>()
 
@@ -262,21 +279,31 @@ export function registerIpcHandlers(deps: {
     const threads = store.snapshot().threads.filter((t) => t.projectId === projectId)
     await Promise.all(threads.map((t) => runtimeManager.removeThread(t.id)))
     store.mutate((draft) => {
+      const next = fallbackAfterProjectRemove(draft.projects, draft.threads, projectId, draft.activeProjectId, draft.activeThreadId)
       draft.projects = draft.projects.filter((p) => p.id !== projectId)
       draft.threads = draft.threads.filter((t) => t.projectId !== projectId)
-      if (draft.activeProjectId === projectId) {
-        draft.activeProjectId = draft.projects[0]?.id ?? null
-      }
-      if (draft.activeThreadId && !draft.threads.some((t) => t.id === draft.activeThreadId)) {
-        draft.activeThreadId = draft.threads[0]?.id ?? null
-      }
+      draft.activeProjectId = next.activeProjectId
+      draft.activeThreadId = next.activeThreadId
     })
   })
 
   ipcMain.handle('projects:setActive', (_e, projectId: string | null) => {
+    let activeProjectId: string | null = null
+    let activeThreadId: string | null = null
     store.mutate((draft) => {
+      if (projectId !== null && !draft.projects.some((project) => project.id === projectId)) {
+        activeProjectId = draft.activeProjectId
+        activeThreadId = draft.activeThreadId
+        return
+      }
       draft.activeProjectId = projectId
+      const thread = draft.threads.find((item) => item.id === draft.activeThreadId)
+      if (thread && thread.projectId !== projectId) draft.activeThreadId = null
+      if (!thread) draft.activeThreadId = null
+      activeProjectId = draft.activeProjectId
+      activeThreadId = draft.activeThreadId
     })
+    return { activeProjectId, activeThreadId }
   })
 
   ipcMain.handle('projects:setTrust', (_e, projectId: string, preset: string) => {
@@ -352,27 +379,52 @@ export function registerIpcHandlers(deps: {
     }
     store.mutate((draft) => {
       draft.threads.unshift(thread)
-      draft.activeThreadId = thread.id
-      draft.activeProjectId = project.id
-      draft.activeHarness = thread.harness
+      if (input.background !== true) {
+        draft.activeThreadId = thread.id
+        draft.activeProjectId = project.id
+        draft.activeHarness = thread.harness
+      }
     })
     return thread
   })
 
   ipcMain.handle('threads:delete', async (_e, threadId: string) => {
     await runtimeManager.removeThread(threadId)
+    let activeProjectId: string | null = null
+    let activeThreadId: string | null = null
     store.mutate((draft) => {
+      const next = fallbackAfterThreadDelete(draft.threads, threadId, draft.activeThreadId, draft.activeProjectId)
       draft.threads = draft.threads.filter((t) => t.id !== threadId)
-      if (draft.activeThreadId === threadId) {
-        draft.activeThreadId = draft.threads[0]?.id ?? null
-      }
+      draft.activeThreadId = next.activeThreadId
+      draft.activeProjectId = next.activeProjectId
+      activeProjectId = next.activeProjectId
+      activeThreadId = next.activeThreadId
     })
+    return { activeProjectId, activeThreadId }
   })
 
   ipcMain.handle('threads:setActive', (_e, threadId: string | null) => {
+    let activeProjectId: string | null = null
+    let activeThreadId: string | null = null
     store.mutate((draft) => {
-      draft.activeThreadId = threadId
+      if (threadId === null) {
+        draft.activeThreadId = null
+      } else {
+        const next = selectPrimaryThread(draft.threads, threadId)
+        if (!next) {
+          activeProjectId = draft.activeProjectId
+          activeThreadId = draft.activeThreadId
+          return
+        }
+        draft.activeThreadId = next.activeThreadId
+        draft.activeProjectId = next.activeProjectId
+        const thread = draft.threads.find((item) => item.id === next.activeThreadId)
+        if (thread) draft.activeHarness = thread.harness
+      }
+      activeProjectId = draft.activeProjectId
+      activeThreadId = draft.activeThreadId
     })
+    return { activeProjectId, activeThreadId }
   })
 
   ipcMain.handle('threads:updateMeta', (_e, threadId: string, patch: Partial<Pick<ThreadEntry, 'title' | 'harness' | 'modelProvider' | 'modelId' | 'thinkingLevel' | 'tags' | 'pinned' | 'archived'>>) => {
@@ -394,6 +446,13 @@ export function registerIpcHandlers(deps: {
       if (patch.thinkingLevel !== undefined) target.thinkingLevel = patch.thinkingLevel
       if (patch.tags !== undefined) target.tags = normalizeThreadTags(patch.tags)
       if (typeof patch.pinned === 'boolean') target.pinned = patch.pinned
+      if (patch.archived === true && !target.archived) {
+        if (runtimeManager.pendingUiIds(threadId).length || ['waiting_ui', 'starting', 'streaming', 'compacting'].includes(target.status)) {
+          throw new Error('请先处理待审批请求或停止运行中的会话，再归档')
+        }
+        const next = fallbackAfterThreadDelete(draft.threads, threadId, draft.activeThreadId, draft.activeProjectId)
+        draft.activeThreadId = next.activeThreadId
+      }
       if (typeof patch.archived === 'boolean') target.archived = patch.archived
       target.updatedAt = Date.now()
       updated = structuredClone(target)
@@ -414,6 +473,7 @@ export function registerIpcHandlers(deps: {
     return runtimeManager.sendPrompt(input)
   })
 
+  ipcMain.handle('threads:terminateTask', (_e, threadId: string) => runtimeManager.terminateTask(threadId))
   ipcMain.handle('threads:abort', (_e, threadId: string) => {
     return runtimeManager.abort(threadId)
   })
@@ -450,13 +510,31 @@ export function registerIpcHandlers(deps: {
     return workspaceBrowser.listDir(cwd, relPath ?? '')
   })
 
+  ipcMain.handle('app:setUnsavedEdits', (_e, files: unknown) => {
+    unsavedFiles = Array.isArray(files) ? mergeUnsavedFiles(files as UnsavedFileRef[]) : []
+    return unsavedFiles
+  })
+
+  ipcMain.handle('app:cancelQuit', () => {
+    quitDespiteEdits = false
+    return unsavedFiles
+  })
+
+  ipcMain.handle('app:quitDiscardingEdits', () => {
+    quitDespiteEdits = true
+    unsavedFiles = []
+    app.quit()
+  })
+
   ipcMain.handle('workspace:readFile', (_e, cwd: string, relPath: string) => {
     return workspaceBrowser.readFile(cwd, relPath)
   })
 
-  ipcMain.handle('workspace:writeFile', (_e, cwd: string, relPath: string, content: string) => {
-    if (typeof content !== 'string') throw new Error('无效的文件内容')
-    return workspaceBrowser.writeFile(cwd, relPath, content)
+  ipcMain.handle('workspace:writeFile', (_e, cwd: string, relPath: string, content: string, expectedRevision?: string) => {
+    if (typeof content !== 'string') {
+      return { ok: false as const, code: 'not-editable' as const, message: '无效的文件内容' }
+    }
+    return workspaceBrowser.writeFile(cwd, relPath, content, typeof expectedRevision === 'string' ? expectedRevision : undefined)
   })
 
   ipcMain.handle('workspace:listEditors', () => detectExternalEditors())
@@ -692,6 +770,162 @@ export function registerIpcHandlers(deps: {
     return scheduleService.runTaskNow(String(taskId))
   })
   ipcMain.handle('schedules:primeHeartbeat', () => scheduleService.getPrimeHeartbeatStatus())
+
+  // ── Studio ────────────────────────────────────────────────────────────────
+  // Every route answers `{ ok, value | failure }`; the preload unwraps it and throws in the page.
+  // Arguments are rebuilt from validated fields only — a page cannot pass `automatic`, an unconfirmed
+  // token or a path list the service did not ask for.
+  const studioRoute = <T>(run: () => T | Promise<T>): Promise<StudioReply<T>> =>
+    Promise.resolve()
+      .then(run)
+      .then(
+        (value): StudioReply<T> => ({ ok: true, value }),
+        (error: unknown): StudioReply<T> => ({ ok: false, failure: isStudioFailure(error) ? error : studioFailure('failed', error instanceof Error ? error.message : String(error)) }),
+      )
+  const need = (value: unknown, label: string): string => {
+    if (typeof value !== 'string' || !value.trim()) throw studioFailure('invalid-input', `${label}不能为空`)
+    return value
+  }
+  const text = (value: unknown): string | null => (typeof value === 'string' ? value : null)
+  const listOf = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [])
+  const record = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {})
+  const enginesReady = (engines: unknown): [string, string] => {
+    const pair = Array.isArray(engines) ? engines : []
+    if (pair.length !== 2 || typeof pair[0] !== 'string' || typeof pair[1] !== 'string') throw studioFailure('invalid-input', '需要两个引擎')
+    const statuses = discovery.snapshot()
+    for (const engine of pair as string[]) {
+      if (!statuses[engine as keyof typeof statuses]?.ready) throw studioFailure('failed', `${engine} 还没就绪，没有创建工作树或会话`, engine)
+    }
+    return pair as [string, string]
+  }
+
+  ipcMain.handle('studio:verification', (_e, projectId: unknown) => studioRoute(() => studio.refreshVerification(need(projectId, '项目'))))
+  ipcMain.handle('studio:saveVerification', (_e, projectId: unknown, steps: unknown, enabled: unknown, approve: unknown, cwd: unknown) =>
+    studioRoute(() => studio.saveVerification(need(projectId, '项目'), Array.isArray(steps) ? steps : [], enabled === true, approve === true, need(cwd, '验证目录'))))
+  ipcMain.handle('studio:runVerification', (_e, raw: unknown) => {
+    const input = record(raw)
+    return studioRoute(() =>
+      studio.runVerification({
+        projectId: need(input.projectId, '项目'),
+        cwd: need(input.cwd, '目录'),
+        stepId: need(input.stepId, '步骤'),
+        acknowledgedHighRisk: input.acknowledgedHighRisk === true,
+        acknowledgedCommand: text(input.acknowledgedCommand),
+        expectedCommand: text(input.expectedCommand) ?? undefined,
+        threadId: text(input.threadId),
+      }),
+    )
+  })
+  ipcMain.handle('studio:runSavedSteps', (_e, raw: unknown) => {
+    const input = record(raw)
+    return studioRoute(() =>
+      studio.runSavedSteps({
+        projectId: need(input.projectId, '项目'),
+        cwd: need(input.cwd, '目录'),
+        selectedIds: input.selectedIds === undefined ? undefined
+          : Array.isArray(input.selectedIds) ? input.selectedIds.map((id) => need(id, '步骤编号')) : [],
+        commands: (Array.isArray(input.commands) ? input.commands : []).map((item) => {
+          const step = record(item)
+          return { id: need(step.id, '步骤编号'), command: need(step.command, '命令') }
+        }),
+        threadId: text(input.threadId),
+      }),
+    )
+  })
+  ipcMain.handle('studio:cancelVerification', (_e, runId: unknown) => studioRoute(() => studio.cancelVerification(need(runId, '运行编号'))))
+  ipcMain.handle('studio:memories', (_e, projectId: unknown) => studioRoute(() => studio.memoriesView(need(projectId, '项目'))))
+  ipcMain.handle('studio:addMemory', (_e, raw: unknown) => {
+    const input = record(raw)
+    return studioRoute(() =>
+      studio.addMemory({
+        projectId: need(input.projectId, '项目'),
+        kind: need(input.kind, '记忆类型') as import('@shared/project-memory').MemoryKind,
+        body: need(input.body, '记忆正文'),
+        ...(text(input.source) ? { source: text(input.source)! } : {}),
+      }),
+    )
+  })
+  ipcMain.handle('studio:updateMemory', (_e, id: unknown, raw: unknown) => {
+    const patch = record(raw)
+    return studioRoute(() =>
+      studio.updateMemory(need(id, '记忆编号'), {
+        projectId: need(patch.projectId, '项目'),
+        ...(patch.body !== undefined ? { body: String(patch.body) } : {}),
+        ...(patch.enabled !== undefined ? { enabled: patch.enabled === true } : {}),
+        ...(patch.kind !== undefined ? { kind: patch.kind as import('@shared/project-memory').MemoryKind } : {}),
+      }),
+    )
+  })
+  ipcMain.handle('studio:deleteMemory', (_e, id: unknown, projectId: unknown) => studioRoute(() => studio.deleteMemory(need(id, '记忆编号'), need(projectId, '项目'))))
+  ipcMain.handle('studio:clearMemories', (_e, projectId: unknown) => studioRoute(() => studio.clearMemories(need(projectId, '项目'))))
+  ipcMain.handle('studio:suggestMemories', (_e, raw: unknown) => {
+    const input = record(raw)
+    return studioRoute(() => studio.suggestMemoryCandidates({ projectId: need(input.projectId, '项目'), texts: listOf(input.texts), source: need(input.source, '来源') }))
+  })
+  ipcMain.handle('studio:templateBody', (_e, id: unknown) => studioRoute(() => studio.templateBody(need(id, '模板编号'))))
+  ipcMain.handle('studio:saveTemplateBody', (_e, id: unknown, body: unknown) => studioRoute(() => studio.saveTemplateBody(need(id, '模板编号'), String(body ?? ''))))
+  ipcMain.handle('studio:resetTemplateBody', (_e, id: unknown) => studioRoute(() => studio.resetTemplateBody(need(id, '模板编号'))))
+  ipcMain.handle('studio:templateVariables', (_e, id: unknown) => studioRoute(() => studio.templateVariables(need(id, '模板编号'))))
+  ipcMain.handle('studio:saveTemplateVariables', (_e, id: unknown, raw: unknown) => studioRoute(() => studio.saveTemplateVariables(need(id, '模板编号'), record(raw))))
+  ipcMain.handle('studio:checkpointPolicy', (_e, projectId: unknown) => studioRoute(() => studio.checkpointPolicy(need(projectId, '项目'))))
+  ipcMain.handle('studio:setCheckpointSource', (_e, projectId: unknown, keep: unknown) => studioRoute(() => studio.setCheckpointSource(need(projectId, '项目'), keep === true)))
+  ipcMain.handle('studio:captureCheckpoint', (_e, raw: unknown) => {
+    const input = record(raw)
+    return studioRoute(() => studio.captureCheckpoint({ projectId: need(input.projectId, '项目'), cwd: need(input.cwd, '目录'), threadId: text(input.threadId) }))
+  })
+  ipcMain.handle('studio:listCheckpoints', (_e, projectId: unknown) => studioRoute(() => studio.listCheckpoints(need(projectId, '项目'))))
+  ipcMain.handle('studio:checkpointDetail', (_e, id: unknown, projectId: unknown) => studioRoute(() => studio.checkpointDetail(need(id, '检查点编号'), need(projectId, '项目'))))
+  ipcMain.handle('studio:checkpointEntryPreview', (_e, id: unknown, projectId: unknown, path: unknown) => studioRoute(() => studio.checkpointEntryPreview(need(id, '检查点编号'), need(projectId, '项目'), need(path, '路径'))))
+  ipcMain.handle('studio:pruneCheckpoints', (_e, projectId: unknown, keep: unknown) => studioRoute(() => studio.pruneTurnCheckpoints(need(projectId, '项目'), typeof keep === 'number' ? keep : undefined)))
+  ipcMain.handle('studio:clearCheckpoints', (_e, projectId: unknown, scope: unknown) => studioRoute(() => studio.clearCheckpoints(need(projectId, '项目'), scope as 'turn' | 'manual' | 'all')))
+  ipcMain.handle('studio:markCheckpointReview', (_e, id: unknown, projectId: unknown, review: unknown) => studioRoute(() => studio.markCheckpointReview(need(id, '检查点编号'), need(projectId, '项目'), review as 'unreviewed' | 'reviewing' | 'reviewed')))
+  ipcMain.handle('studio:previewRestore', (_e, raw: unknown) => {
+    const input = record(raw)
+    return studioRoute(() => studio.previewRestore({ projectId: need(input.projectId, '项目'), id: need(input.id, '检查点编号'), selected: listOf(input.selected), confirmDeletes: listOf(input.confirmDeletes), unsavedPaths: listOf(input.unsavedPaths) }))
+  })
+  ipcMain.handle('studio:restoreCheckpoint', (_e, raw: unknown) => {
+    const input = record(raw)
+    return studioRoute(() =>
+      studio.restoreCheckpoint({ projectId: need(input.projectId, '项目'), id: need(input.id, '检查点编号'), selected: listOf(input.selected), token: need(input.token, '预览凭证'), confirmDeletes: listOf(input.confirmDeletes), unsavedPaths: listOf(input.unsavedPaths) }),
+    )
+  })
+  ipcMain.handle('studio:undoCheckpoint', (_e, raw: unknown) => {
+    const input = record(raw)
+    return studioRoute(() => studio.undoRestore({ projectId: need(input.projectId, '项目'), id: need(input.id, '检查点编号'), opId: text(input.opId) }))
+  })
+  ipcMain.handle('studio:pendingOps', (_e, projectId: unknown) => studioRoute(() => studio.pendingOps(need(projectId, '项目'))))
+  ipcMain.handle('studio:recoverOp', (_e, raw: unknown) => {
+    const input = record(raw)
+    return studioRoute(() => studio.recoverOp({ projectId: need(input.projectId, '项目'), opId: need(input.opId, '操作编号'), action: input.action === 'keep' ? 'keep' : 'rollback' }))
+  })
+  ipcMain.handle('studio:comparisons', (_e, projectId: unknown) => studioRoute(() => studio.listComparisons(need(projectId, '项目'))))
+  ipcMain.handle('studio:previewComparison', (_e, raw: unknown) => {
+    const input = record(raw)
+    return studioRoute(() => studio.previewComparison({ projectId: need(input.projectId, '项目'), cwd: need(input.cwd, '目录'), task: String(input.task ?? ''), engines: enginesReady(input.engines) }))
+  })
+  ipcMain.handle('studio:startComparison', (_e, raw: unknown) => {
+    const input = record(raw)
+    return studioRoute(() =>
+      studio.startComparison({ projectId: need(input.projectId, '项目'), cwd: need(input.cwd, '目录'), task: String(input.task ?? ''), engines: enginesReady(input.engines), baseline: need(input.baseline, '基线'), previewToken: text(input.previewToken) }),
+    )
+  })
+  ipcMain.handle('studio:attachComparison', (_e, comparisonId: unknown, engine: unknown, threadId: unknown) => studioRoute(() => studio.attachComparisonThread(need(comparisonId, '对比编号'), need(engine, '引擎'), need(threadId, '会话'))))
+  ipcMain.handle('studio:compareLanes', (_e, comparisonId: unknown) => studioRoute(() => studio.compareLanes(need(comparisonId, '对比编号'))))
+  ipcMain.handle('studio:planAdoption', (_e, raw: unknown) => {
+    const input = record(raw)
+    return studioRoute(() =>
+      studio.planAdoption({ projectId: need(input.projectId, '项目'), comparisonId: need(input.comparisonId, '对比编号'), engine: need(input.engine, '引擎'), confirmDeletes: listOf(input.confirmDeletes), unsavedPaths: listOf(input.unsavedPaths), selectedPaths: input.selectedPaths === undefined ? undefined : listOf(input.selectedPaths) }),
+    )
+  })
+  ipcMain.handle('studio:adoptComparison', (_e, raw: unknown) => {
+    const input = record(raw)
+    return studioRoute(() =>
+      studio.adoptComparison({ projectId: need(input.projectId, '项目'), comparisonId: need(input.comparisonId, '对比编号'), engine: need(input.engine, '引擎'), token: need(input.token, '预览凭证'), confirmDeletes: listOf(input.confirmDeletes), unsavedPaths: listOf(input.unsavedPaths), selectedPaths: input.selectedPaths === undefined ? undefined : listOf(input.selectedPaths) }),
+    )
+  })
+  ipcMain.handle('studio:cleanupPreview', (_e, comparisonId: unknown) => studioRoute(() => studio.cleanupPreview(need(comparisonId, '对比编号'))))
+  ipcMain.handle('studio:cleanupComparison', (_e, comparisonId: unknown, token: unknown) => studioRoute(() => studio.cleanupComparison(need(comparisonId, '对比编号'), { token: need(token, '预览凭证') })))
+  ipcMain.handle('studio:clearProjectData', (_e, projectId: unknown) => studioRoute(() => studio.clearProjectData(need(projectId, '项目'))))
 
   // 独立浏览器窗口的 browserWin:* 路由由 BrowserWindowService.register() 自行注册。
   void browserWindow

@@ -424,17 +424,17 @@ describe.skipIf(!liveHerdr)('HerdrService 真实 CLI（AGENTUI_LIVE_HERDR=1）',
     expect(status.version).toMatch(/^\d+\.\d+/)
   })
 
-  it('读取服务状态与快照（服务运行时）', async () => {
+  it('读取服务状态与快照（服务运行时）', async (ctx) => {
     const server = await service.getServerStatus()
-    if (!server.running) return
+    if (!server.running) return ctx.skip('Herdr 服务未运行')
     const snapshot = await service.getSnapshot()
     expect(Array.isArray(snapshot.workspaces)).toBe(true)
     expect(Array.isArray(snapshot.panes)).toBe(true)
   }, 30_000)
 
-  it('observe 流收到真实 terminal.frame 并可释放（服务运行时）', async () => {
+  it('observe 流收到真实 terminal.frame 并可释放（服务运行时）', async (ctx) => {
     const server = await service.getServerStatus()
-    if (!server.running) return
+    if (!server.running) return ctx.skip('Herdr 服务未运行')
     const frames: HerdrFrameEvent[] = []
     const closed: HerdrStreamClosedEvent[] = []
     const live = new HerdrService({

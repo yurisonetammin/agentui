@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertCircle, Bot, Check, ChevronRight, ChevronsUpDown, Columns2, Focus, FolderGit2, FolderPlus, GitBranch, GitFork, History, Keyboard, ListTree, Loader2, PanelLeft, Pin, Plus, RefreshCw, Search, Settings, Shield, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react'
+import { TURN_OUTCOME_LABELS } from '@shared/types'
 import { getConnectedHarnesses, relativeTime, statusDotClass, statusLabel } from '../workbench'
 import {
   HARNESS_LABELS,
@@ -95,6 +96,11 @@ export function Sidebar({
   const [editingThreadId, setEditingThreadId] = useState<string | null>(null)
   const [editingTitle, setEditingTitle] = useState('')
   const [switcherOpen, setSwitcherOpen] = useState(false)
+  const [railList, setRailList] = useState(false)
+  const railButtonRef = useRef<HTMLButtonElement>(null)
+  const [railQuery, setRailQuery] = useState('')
+  const moreRef = useRef<HTMLDetailsElement>(null)
+  useEffect(() => { if (moreRef.current) moreRef.current.open = false }, [focusMode, rail, activeProjectId])
   const cancelRenameRef = useRef(false)
   const switcherRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -153,9 +159,11 @@ export function Sidebar({
   }
 
   const pendingByThread = new Map<string, number>()
-  for (const req of pendingUiQueue ?? []) {
+    for (const req of pendingUiQueue ?? []) {
+    if (req.dismissed) continue
     pendingByThread.set(req.threadId, (pendingByThread.get(req.threadId) ?? 0) + 1)
   }
+  const pendingRequestCount = [...pendingByThread.values()].reduce((sum, count) => sum + count, 0)
   const projectNameById = new Map(projects.map((p) => [p.id, p.name]))
   const waitingThreads = threads.filter(
     (t) => t.status === 'waiting_ui' || (pendingByThread.get(t.id) ?? 0) > 0,
@@ -180,6 +188,54 @@ export function Sidebar({
 
   return (
     <aside className={`sidebar${rail ? ' is-rail' : ''}`}>
+      {rail && (
+        <div className="rail-thread-picker">
+          <button type="button" ref={railButtonRef} className="rail-thread-button" aria-expanded={railList} aria-controls="rail-thread-list" onClick={() => setRailList((open) => !open)}>会话</button>
+          {railList && (
+            <div
+              id="rail-thread-list"
+              className="rail-thread-popover"
+              role="dialog"
+              aria-label="会话列表"
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  // Focus the opener synchronously so activeElement is never left on BODY.
+                  railButtonRef.current?.focus()
+                  setRailList(false)
+                }
+              }}
+            >
+              <input
+                autoFocus
+                aria-label="搜索会话"
+                placeholder="搜索会话"
+                value={railQuery}
+                onChange={(event) => setRailQuery(event.target.value)}
+              />
+              <ul role="listbox" aria-label="匹配的会话">
+                {threads.filter((thread) => !thread.archived && (!railQuery.trim() || thread.title.includes(railQuery.trim()) || (projectNameById.get(thread.projectId) ?? '').includes(railQuery.trim()))).map((thread) => (
+                  <li key={thread.id}>
+                    <button type="button" role="option" aria-selected={thread.id === activeThreadId} title={thread.title} onClick={() => {
+                      onSelectThread(thread.id)
+                      setRailList(false)
+                      // Focus the selected conversation's own control in the rail, or the opener when it is not rendered.
+                      requestAnimationFrame(() => {
+                        const target = document.querySelector<HTMLElement>(`.thread-row[aria-current="true"]`) ?? railButtonRef.current
+                        target?.focus()
+                      })
+                    }}>
+                      <span className="rail-thread-title">{thread.title}</span>
+                      <span className="rail-thread-meta">{projectNameById.get(thread.projectId) ?? '未知项目'}{(pendingByThread.get(thread.id) ?? 0) > 0 ? ` · ${pendingByThread.get(thread.id)} 项待处理` : ''}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
       <div className="sidebar-engine-switcher" ref={switcherRef}>
         <button
           ref={triggerRef}
@@ -287,27 +343,23 @@ export function Sidebar({
         <button type="button" className="sidebar-search" onClick={onOpenPalette}>
           <Search size={14} /><span>搜索会话</span><kbd>Ctrl K</kbd>
         </button>
-        {onOpenSessionManager && (
-          <button type="button" className="icon-btn" title="会话管理 (Ctrl+Shift+M)" aria-label="会话管理" onClick={onOpenSessionManager}>
-            <ListTree size={16} />
-          </button>
-        )}
-        {onOpenAgentHub && (
-          <button type="button" className="icon-btn" title="Agent Hub" aria-label="Agent Hub" onClick={onOpenAgentHub}>
-            <Bot size={16} />
-          </button>
-        )}
-        {onToggleFocus && (
-          <button type="button" className="icon-btn" title={focusMode ? '退出专注模式' : '专注模式'} aria-label={focusMode ? '退出专注模式' : '进入专注模式'} aria-pressed={focusMode} onClick={onToggleFocus}>
-            <Focus size={16} />
-          </button>
-        )}
+      </div>
+      <div className="sidebar-nav">
+        <button type="button" className="sidebar-nav-btn" onClick={onStartDraft}><Plus size={15} />新建会话</button>
         {onToggleRail && (
           <button type="button" className="icon-btn" title={rail ? '展开侧栏' : '收起侧栏'} aria-label={rail ? '展开侧栏' : '收起侧栏'} onClick={onToggleRail}>
             <PanelLeft size={16} />
           </button>
         )}
-        <button type="button" className="icon-btn" title="新建会话" aria-label="新建会话" onClick={onStartDraft}><Plus size={17} /></button>
+        <details className="sidebar-more" ref={moreRef} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); if (moreRef.current) moreRef.current.open = false } }}>
+          <summary>更多</summary>
+          <div className="sidebar-more-menu floating-card" onClick={() => { if (moreRef.current) moreRef.current.open = false }}>
+            {onOpenSessionManager && <button type="button" onClick={onOpenSessionManager}><ListTree size={14} />会话管理</button>}
+            {onOpenAgentHub && <button type="button" onClick={onOpenAgentHub}><Bot size={14} />Agent Hub</button>}
+            {onToggleFocus && <button type="button" onClick={onToggleFocus}><Focus size={14} />{focusMode ? '退出专注模式' : '专注模式'}</button>}
+            <button type="button" onClick={onOpenShortcuts}><Keyboard size={14} />快捷键</button>
+          </div>
+        </details>
       </div>
 
       {hasLiveStatus && (
@@ -316,13 +368,13 @@ export function Sidebar({
             {waitingThreads.length > 0 && (
               <span className="sidebar-live-pill is-waiting">
                 <AlertCircle size={12} />
-                待审批 {waitingThreads.length}
+                待审批 {pendingRequestCount}
               </span>
             )}
             {runningThreads.length > 0 && (
               <span className="sidebar-live-pill is-running">
                 <Loader2 size={12} className="spin" />
-                运行中 {runningThreads.length}
+                任务 {runningThreads.length}
               </span>
             )}
           </div>
@@ -415,7 +467,12 @@ export function Sidebar({
                     type="button"
                     className="icon-btn"
                     title="移除项目"
-                    onClick={() => onRemoveProject(project.id)}
+                    aria-label={`移除项目 ${project.name}`}
+                    onClick={() => {
+                      if (window.confirm(`移除「${project.name}」会停止该项目里正在运行的任务，并从工作台列表拿掉。项目目录本身不会删除。`)) {
+                        onRemoveProject(project.id)
+                      }
+                    }}
                   >
                     <Trash2 size={13} />
                   </button>
@@ -436,7 +493,7 @@ export function Sidebar({
                         e.stopPropagation()
                         startRename(t)
                       }}
-                      title={`${t.title} · ${HARNESS_LABELS[t.harness]} · ${statusLabel(t.status)}${t.worktreeBranch ? ` · ${t.worktreeBranch}` : ''}\n双击重命名`}
+                      title={`${t.title} · ${HARNESS_LABELS[t.harness]} · ${statusLabel(t.status)}${t.lastTurnOutcome ? ` · 上一轮${TURN_OUTCOME_LABELS[t.lastTurnOutcome.outcome]}` : ''}${t.worktreeBranch ? ` · ${t.worktreeBranch}` : ''}\n双击重命名`}
                       role="button"
                       tabIndex={0}
                       aria-current={activeThreadId === t.id ? 'true' : undefined}
@@ -504,9 +561,14 @@ export function Sidebar({
                         type="button"
                         className="icon-btn thread-remove"
                         title="删除对话"
+                        aria-label={`删除会话 ${t.title}`}
                         onClick={(e) => {
                           e.stopPropagation()
-                          onDeleteThread(t.id)
+                          const running = t.status === 'streaming' || t.status === 'starting' || t.status === 'compacting' || t.status === 'waiting_ui'
+                          const prompt = running
+                            ? `删除「${t.title}」会停止其中正在运行或等待处理的任务。确定删除？`
+                            : `删除会话「${t.title}」？不会删除磁盘上的项目文件。`
+                          if (window.confirm(prompt)) onDeleteThread(t.id)
                         }}
                       >
                         <Trash2 size={12} />

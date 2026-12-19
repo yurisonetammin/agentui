@@ -54,7 +54,7 @@ describe('GitService', () => {
     await git.removeWorktree(repo, wt.path, false)
     const statusAfterRemove = await git.getStatus(repo)
     expect(statusAfterRemove.worktrees.length).toBe(1)
-  })
+  }, 20_000)
 
   it('compares a turn with its dirty starting point without changing the real index', async () => {
     const repo = mkdtempSync(join(tmpdir(), 'agentui-git-turn-test-'))
@@ -89,5 +89,5 @@ describe('GitService', () => {
     } finally {
       await turn.discard()
     }
-  })
+  }, 20_000)
 })

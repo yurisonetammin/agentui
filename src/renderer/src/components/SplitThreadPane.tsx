@@ -8,9 +8,11 @@ import {
   type TimelineItem,
 } from '@shared/types'
 import type { PermissionRuleTarget } from '@shared/tool-policy'
+import type { HeldSend } from '@shared/composer-drafts'
 import { statusDotClass, statusLabel } from '../workbench'
 import { AssistantMessage } from './AssistantMessage'
 import { ExtensionUiCard } from './ExtensionUiCard'
+import { HeldSendBar } from './HeldSendBar'
 
 interface SplitThreadPaneProps {
   thread: ThreadEntry
@@ -24,7 +26,15 @@ interface SplitThreadPaneProps {
   onSwapWithPrimary: () => void
   onPromoteToPrimary: () => void
   onClose: () => void
+  draft: string
+  attachmentCount: number
+  onDraftChange: (value: string) => void
   onSendPrompt: (threadId: string, message: string) => Promise<void>
+  /** Snapshots that did not reach the engine for this thread. */
+  heldItems: readonly HeldSend[]
+  retryBusyIds: readonly string[]
+  onRetryHeld: (item: HeldSend) => void
+  onRestoreHeld: (item: HeldSend) => void
   onAbort: (threadId: string) => Promise<void>
   onRespondUi: (threadId: string, response: ExtensionUiResponse, requestId: string) => Promise<void>
   onAllowAndRemember?: (
@@ -48,12 +58,18 @@ export function SplitThreadPane({
   onSwapWithPrimary,
   onPromoteToPrimary,
   onClose,
+  draft,
+  attachmentCount,
+  onDraftChange,
   onSendPrompt,
+  heldItems,
+  retryBusyIds,
+  onRetryHeld,
+  onRestoreHeld,
   onAbort,
   onRespondUi,
   onAllowAndRemember,
 }: SplitThreadPaneProps) {
-  const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const stickRef = useRef(true)
@@ -75,20 +91,17 @@ export function SplitThreadPane({
     const el = scrollRef.current
     if (!el) return
     const raf = requestAnimationFrame(() => {
-      el.scrollTop = el.scrollHeight
+      if (stickRef.current) el.scrollTop = el.scrollHeight
     })
     return () => cancelAnimationFrame(raf)
   }, [timeline, thread.id, activePending?.id])
 
   async function submit() {
     const trimmed = draft.trim()
-    if (!trimmed || sending) return
+    if (!trimmed || sending || attachmentCount > 0) return
     setSending(true)
-    setDraft('')
     try {
       await onSendPrompt(thread.id, trimmed)
-    } catch {
-      setDraft(trimmed)
     } finally {
       setSending(false)
     }
@@ -220,12 +233,19 @@ export function SplitThreadPane({
       </div>
 
       <div className="split-pane-composer">
+        <HeldSendBar items={heldItems} busyIds={retryBusyIds} onRetry={onRetryHeld} onRestore={onRestoreHeld} />
+        {attachmentCount > 0 && (
+          <p className="split-attachment-note">
+            有 {attachmentCount} 个附件留在这份草稿里。分屏暂不发送图片。
+            <button type="button" className="btn-small" onClick={onPromoteToPrimary}>切回主栏</button>
+          </p>
+        )}
         <textarea
           className="text-input split-pane-input"
           rows={2}
           placeholder={`向「${thread.title}」发送指令（Enter 发送，Shift+Enter 换行）…`}
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => onDraftChange(e.target.value)}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return
             if (e.key === 'Enter' && !e.shiftKey) {
@@ -237,7 +257,7 @@ export function SplitThreadPane({
         <button
           type="button"
           className="send-button split-send-btn"
-          disabled={!isStreaming && (!draft.trim() || sending)}
+          disabled={!isStreaming && (!draft.trim() || sending || attachmentCount > 0)}
           aria-label={isStreaming ? '停止分屏会话' : '发送到分屏会话'}
           title={isStreaming ? '停止分屏会话' : '发送 (Enter)'}
           onClick={() => {

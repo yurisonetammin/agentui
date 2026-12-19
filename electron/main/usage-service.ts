@@ -55,7 +55,7 @@ export class UsageService {
     const { records, sessions } = this.collectRecords(warnings)
 
     // 运行中会话：get_session_stats 校验会话总量 + 上下文占用
-    const liveTargets = sessions
+    const liveTargets = filters.localOnly ? [] : sessions
       .filter((s) => this.runtimeManager.isRuntimeAlive(s.threadId))
       .slice(0, 24)
     const liveUsages = new Map<string, ContextUsageInfo>()
@@ -78,11 +78,11 @@ export class UsageService {
     })
 
     const engineGlobals: EngineGlobalUsage[] = []
-    const ompStatus = this.discovery.snapshot().omp
+    const ompStatus = filters.localOnly ? { ready: false } : this.discovery.snapshot().omp
     if (ompStatus.ready) {
       engineGlobals.push(await this.fetchOmpGlobal().catch((err) => this.unavailableGlobal('omp', 'omp stats --json', err)))
     }
-    const primeStatus = this.discovery.snapshot().prime
+    const primeStatus = filters.localOnly ? { ready: false } : this.discovery.snapshot().prime
     if (primeStatus.ready) {
       engineGlobals.push(await this.fetchPrimeGlobal().catch((err) => this.unavailableGlobal('prime', 'prime-agent sessions --json', err)))
     }
@@ -106,8 +106,8 @@ export class UsageService {
     if (records.length === 0) {
       warnings.push('尚未在本地会话记录中找到用量数据；完成至少一轮对话后这里会出现统计。')
     }
-    if (!ompStatus.ready) warnings.push('OMP 未就绪：引擎全局统计与账户额度不可用。')
-    if (!primeStatus.ready) warnings.push('Prime Agent 未就绪：全局统计不可用。')
+    if (!filters.localOnly && !ompStatus.ready) warnings.push('OMP 未就绪：引擎全局统计与账户额度不可用。')
+    if (!filters.localOnly && !primeStatus.ready) warnings.push('Prime Agent 未就绪：全局统计不可用。')
 
     const report: UsageReport = {
       fetchedAt: Date.now(),
@@ -163,7 +163,9 @@ export class UsageService {
       const cached = this.fileCache.get(sessionPath)
       let fileRecords: UsageRecord[]
       if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-        fileRecords = cached.records
+        fileRecords = cached.records.map(record => ({
+          ...record, threadId: thread.id, projectId: thread.projectId,
+        }))
       } else {
         let content = ''
         try {

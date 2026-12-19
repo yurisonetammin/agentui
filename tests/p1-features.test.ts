@@ -193,18 +193,21 @@ describe('P1 #5 Cron parser, Prime status parser, and ScheduleService', () => {
 })
 
 describe('P1 #6 WorkspaceBrowserService.writeFile and Side-by-Side Diff', () => {
-  it('saves files atomically inside workspace and blocks path escape', () => {
+  it('saves files atomically inside workspace and blocks path escape', async () => {
     const dir = makeTempDir('agentui-ws-edit-')
     const target = join(dir, 'hello.ts')
     writeFileSync(target, 'export const a = 1\n', 'utf8')
 
     const browser = new WorkspaceBrowserService()
-    const res = browser.writeFile(dir, 'hello.ts', 'export const a = 2\n')
-    expect(res.path).toBe('hello.ts')
+    const original = browser.readFile(dir, 'hello.ts')
+    const res = await browser.writeFile(dir, 'hello.ts', 'export const a = 2\n', original.revision ?? '')
+    expect(res).toMatchObject({ ok: true, path: 'hello.ts' })
     expect(readFileSync(target, 'utf8')).toBe('export const a = 2\n')
 
-    expect(() => browser.writeFile(dir, '../escape.txt', 'bad')).toThrow(/路径越界/)
-    expect(() => browser.writeFile(dir, 'hello.ts', 'x'.repeat(2 * 1024 * 1024 + 10))).toThrow(/超过保存上限/)
+    const outside = await browser.writeFile(dir, '../escape.txt', 'bad', original.revision ?? '')
+    expect(outside).toMatchObject({ ok: false, code: 'out-of-bounds' })
+    const tooBig = await browser.writeFile(dir, 'hello.ts', 'x'.repeat(2 * 1024 * 1024 + 10), res.ok ? res.revision : '')
+    expect(tooBig).toMatchObject({ ok: false, code: 'too-large' })
   })
 
   it('pairs deletions and additions cleanly in buildSideBySideDiffRows', () => {

@@ -149,7 +149,7 @@ export function applyRpcEventToTimeline(
     if (!id || typeof files !== 'number' || files < 1 || typeof added !== 'number' || typeof removed !== 'number') return items
     if (items.some((item) => item.id === id)) return items
     const timestamp = typeof event.endedAt === 'number' ? event.endedAt : now
-    const summary: TimelineItem = { id, role: 'change-summary', changes: { files, added, removed }, timestamp }
+    const summary: TimelineItem = { id, role: 'change-summary', ...(typeof event.turnId === 'string' ? { turnId: event.turnId } : {}), changes: { files, added, removed }, timestamp }
     const insertion = items.findIndex((item) => item.timestamp > timestamp)
     return insertion === -1 ? [...items, summary] : [...items.slice(0, insertion), summary, ...items.slice(insertion)]
   }

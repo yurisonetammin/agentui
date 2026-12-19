@@ -4,7 +4,7 @@ import { existsSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { TerminalExitEvent, TerminalOutputEvent } from '@shared/types'
-import { killProcessTree, safeChildEnvironment } from './process-utils'
+import { killProcessTree, runProcess, safeChildEnvironment } from './process-utils'
 
 /**
  * Zero-native embedded command runner.
@@ -37,10 +37,26 @@ export interface TerminalServiceCallbacks {
 
 export class TerminalService {
   private readonly runs = new Map<string, TerminalRun>()
+  private readonly listeners = new Set<TerminalServiceCallbacks>()
 
   constructor(private readonly callbacks: TerminalServiceCallbacks) {}
 
-  start(cwd: string, command: string): string {
+  listen(callbacks: TerminalServiceCallbacks): () => void {
+    this.listeners.add(callbacks)
+    return () => this.listeners.delete(callbacks)
+  }
+
+  private emitOutput(event: TerminalOutputEvent): void {
+    this.callbacks.onOutput(event)
+    for (const listener of this.listeners) listener.onOutput(event)
+  }
+
+  private emitExit(event: TerminalExitEvent): void {
+    this.callbacks.onExit(event)
+    for (const listener of this.listeners) listener.onExit(event)
+  }
+
+  start(cwd: string, command: string, timeoutMs = MAX_RUN_MS): string {
     const trimmed = command.trim()
     if (!trimmed) throw new Error('命令不能为空')
     if (trimmed.length > MAX_COMMAND_LENGTH) throw new Error('命令过长')
@@ -55,41 +71,49 @@ export class TerminalService {
     const runId = randomUUID()
     const shellFile =
       process.platform === 'win32' ? process.env.ComSpec || 'cmd.exe' : '/bin/sh'
+    // cmd.exe only understands its own quoting. Node would escape inner double quotes with
+    // backslashes (which cmd treats as literal characters), so the command line is passed verbatim
+    // and wrapped in one outer pair of quotes that `/s` strips: `cmd /d /s /c "…command…"`.
     const shellArgs =
-      process.platform === 'win32' ? ['/d', '/s', '/c', trimmed] : ['-c', trimmed]
+      process.platform === 'win32' ? ['/d', '/s', '/c', `"${trimmed}"`] : ['-c', trimmed]
 
-    this.callbacks.onOutput({ runId, stream: 'system', text: `$ ${trimmed}\n` })
+    this.emitOutput({ runId, stream: 'system', text: `$ ${trimmed}\n` })
 
+    const startedAt = Date.now()
     const child = spawn(shellFile, shellArgs, {
       cwd: abs,
       env: safeChildEnvironment(),
       shell: false,
+      // See above: the Windows command line is quoted here, not by Node.
+      windowsVerbatimArguments: process.platform === 'win32',
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
 
+    const limit = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : MAX_RUN_MS
     const timer = setTimeout(() => {
       const run = this.runs.get(runId)
-      if (!run) return
+      if (!run || run.stopping || run.child.exitCode !== null) return
       run.timedOut = true
-      this.callbacks.onOutput({ runId, stream: 'system', text: '\n[命令超过 10 分钟，已自动终止]\n' })
+      const label = limit === MAX_RUN_MS ? '10 分钟' : `${limit} 毫秒`
+      this.emitOutput({ runId, stream: 'system', text: `\n[命令超过 ${label}，正在终止]\n` })
       void this.stop(runId)
-    }, MAX_RUN_MS)
+    }, limit)
     timer.unref()
 
-    const run: TerminalRun = { child, cwd: abs, command: trimmed, startedAt: Date.now(), timer, stopping: false, timedOut: false }
+    const run: TerminalRun = { child, cwd: abs, command: trimmed, startedAt, timer, stopping: false, timedOut: false }
     this.runs.set(runId, run)
 
     const outDecoder = new StringDecoder('utf8')
     const errDecoder = new StringDecoder('utf8')
     child.stdout?.on('data', (chunk: Buffer) => {
-      this.callbacks.onOutput({ runId, stream: 'stdout', text: outDecoder.write(chunk) })
+      this.emitOutput({ runId, stream: 'stdout', text: outDecoder.write(chunk) })
     })
     child.stderr?.on('data', (chunk: Buffer) => {
-      this.callbacks.onOutput({ runId, stream: 'stderr', text: errDecoder.write(chunk) })
+      this.emitOutput({ runId, stream: 'stderr', text: errDecoder.write(chunk) })
     })
     child.once('error', (err) => {
-      this.callbacks.onOutput({ runId, stream: 'system', text: `\n[启动失败: ${err.message}]\n` })
+      this.emitOutput({ runId, stream: 'system', text: `\n[启动失败: ${err.message}]\n` })
       this.finish(runId, null, null)
     })
     child.once('close', (code, signal) => {
@@ -103,14 +127,44 @@ export class TerminalService {
     const run = this.runs.get(runId)
     if (!run || run.stopping) return
     run.stopping = true
-    if (run.child.pid) {
-      await killProcessTree(run.child.pid)
-    } else {
-      try {
-        run.child.kill()
-      } catch {
-        // already gone
-      }
+    clearTimeout(run.timer)
+    const pid = run.child.pid
+    if (!pid) {
+      run.child.kill()
+      return
+    }
+    if (process.platform !== 'win32') {
+      await killProcessTree(pid)
+      return
+    }
+    // taskkill /T may terminate a waiting command before cmd.exe. That wakes the
+    // shell and allows the next "&" command to run. Stop the shell first.
+    if (run.child.exitCode !== null) return
+    if (!run.child.kill('SIGKILL')) {
+      await killProcessTree(pid)
+      return
+    }
+
+    // Only numeric values from our own child and clock enter this query. Windows
+    // retains ParentProcessId after exit. Bound creation times to this shell's
+    // lifetime so a recycled PID cannot select a newer process tree.
+    const system = resolve(process.env.SystemRoot || 'C:/Windows', 'System32')
+    const query = [
+      "$ErrorActionPreference = 'Stop'",
+      `$start = [DateTimeOffset]::FromUnixTimeMilliseconds(${run.startedAt}).UtcDateTime`,
+      `$end = [DateTimeOffset]::FromUnixTimeMilliseconds(${Date.now() + 1}).UtcDateTime`,
+      `Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid}" | ForEach-Object {`,
+      '  $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue',
+      '  if ($p -and $p.StartTime.ToUniversalTime() -ge $start -and $p.StartTime.ToUniversalTime() -le $end) {',
+      '    $null = $p.Handle',
+      '    if (!$p.HasExited) { & "$env:SystemRoot/System32/taskkill.exe" /PID $p.Id /T /F }',
+      '  }',
+      '}',
+    ].join('\n')
+    const result = await runProcess(resolve(system, 'WindowsPowerShell/v1.0/powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-Command', query], { cwd: system, timeoutMs: 8000, resolveHarnessShim: false }).catch(() => null)
+    if (!result || result.code !== 0 || result.timedOut) {
+      this.emitOutput({ runId, stream: 'system', text: '\n[命令解释器已停止，无法确认所有子进程均已退出]\n' })
     }
   }
 
@@ -128,7 +182,10 @@ export class TerminalService {
       code,
       signal: signal ?? null,
       timedOut: run.timedOut,
+      // A timeout also stops the process; it is reported as timed out, not as cancelled.
+      cancelled: run.stopping && !run.timedOut,
     }
-    this.callbacks.onExit(exit)
+    if (run.timedOut) this.emitOutput({ runId, stream: 'system', text: '\n[超时命令已自动终止，已收到进程退出事件]\n' })
+    this.emitExit(exit)
   }
 }

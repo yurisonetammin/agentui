@@ -30,6 +30,7 @@ import {
   type HarnessId,
   type RuntimeDisconnectInfo,
   type SendPromptInput,
+  type SendReceipt,
   type SessionForkMessage,
   type SessionTreeSnapshot,
   type SlashCommandDescriptor,
@@ -38,6 +39,8 @@ import {
   type ThreadEventEnvelope,
   type ThreadStatusUpdate,
   type TimelineItem,
+  type TurnOutcome,
+  type TurnOutcomeRecord,
 } from '@shared/types'
 import type { HarnessDiscoveryService } from '../discovery'
 import type { GitService, GitTurnCapture } from '../git/git-service'
@@ -52,6 +55,35 @@ export interface ManagerListeners {
   onThreadEvent: (envelope: ThreadEventEnvelope) => void
   onThreadStatus: (update: ThreadStatusUpdate) => void
   onExtensionUiRequest: (req: ExtensionUiRequest) => void
+  /** The main process awaits this (bounded) before it releases the first writable request of the turn. */
+  onTurnStarted?: (input: { thread: ThreadEntry; turnId: string }) => void | Promise<void>
+  /** Called at the moment the prompt is handed to the engine, after the baseline was awaited. */
+  onTurnPromptReleased?: (input: { thread: ThreadEntry; turnId: string; at: number }) => void
+  /** The prompt could not be sent or the thread was stopped: the turn never produced an end event. */
+  onTurnAbandoned?: (input: { threadId: string; turnId: string }) => void
+  /** Called once per real turn end with the authoritative outcome; never for history replay. */
+  onTurnFinished?: (input: { thread: ThreadEntry; turnId: string; hadChanges: boolean; outcome: TurnOutcome; reason: string | null }) => void | Promise<void>
+}
+
+/** Upper bound for waiting on the turn baseline; a slower hook is treated as failed, never as ready. */
+const TURN_START_WAIT_MS = 8_000
+
+/** The last assistant message of an `agent_end` event tells why the turn stopped. */
+function agentEndOutcome(event: Record<string, unknown>): { outcome: TurnOutcome; reason: string | null } | null {
+  const messages = event.messages
+  if (!Array.isArray(messages)) return null
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (!message || typeof message !== 'object' || (message as { role?: unknown }).role !== 'assistant') continue
+    const record = message as { stopReason?: unknown; errorMessage?: unknown }
+    const stopReason = typeof record.stopReason === 'string' ? record.stopReason : ''
+    if (stopReason === 'error') {
+      return { outcome: 'failed', reason: typeof record.errorMessage === 'string' && record.errorMessage.trim() ? record.errorMessage : '引擎报告本回合失败，没有提供错误详情' }
+    }
+    if (stopReason === 'aborted' || stopReason === 'cancelled') return { outcome: 'aborted', reason: null }
+    return null
+  }
+  return null
 }
 
 export class RuntimeManager {
@@ -59,9 +91,16 @@ export class RuntimeManager {
   private readonly runtimes = new Map<string, RpcRuntime>()
   private readonly startLocks = new Map<string, Promise<RpcRuntime>>()
   private readonly timelines = new Map<string, TimelineItem[]>()
-  private readonly lastPrompts = new Map<string, string>()
+  private readonly lastPrompts = new Map<string, Pick<SendPromptInput, 'message' | 'images'>>()
+  private readonly terminating = new Map<string, Promise<void>>()
+  private readonly retries = new Set<string>()
   private readonly commandCache = new Map<string, SlashCommandDescriptor[]>()
   private readonly gitTurns = new Map<string, Promise<GitTurnCapture | null>>()
+  private readonly turnIds = new Map<string, string>()
+  /** Baseline work (checkpoint capture) the prompt of the open turn must wait for. */
+  private readonly turnStarts = new Map<string, Promise<void>>()
+  /** Threads whose open turn received a stop request from the user. */
+  private readonly abortRequested = new Set<string>()
   private readonly turnDiffs = new Map<string, { threadId: string; diff: string }>()
   private readonly finalizingTurns = new Set<Promise<void>>()
   private readonly sessionRules = new Map<string, ToolPermissionRule[]>()
@@ -74,7 +113,7 @@ export class RuntimeManager {
   ) {}
 
   getLastUserPrompt(threadId: string): string | null {
-    const tracked = this.lastPrompts.get(threadId)
+    const tracked = this.lastPrompts.get(threadId)?.message
     if (tracked && tracked.trim()) return tracked
     const timeline = this.getTimeline(threadId)
     for (let i = timeline.length - 1; i >= 0; i -= 1) {
@@ -124,42 +163,106 @@ export class RuntimeManager {
     if (existing || !this.git) return existing
     const pending = this.git.beginTurn(thread.cwd).catch(() => null)
     this.gitTurns.set(thread.id, pending)
+    const turnId = randomUUID()
+    this.turnIds.set(thread.id, turnId)
+    this.abortRequested.delete(thread.id)
+    const started = this.listeners.onTurnStarted?.({ thread, turnId })
+    // Whatever the hook returns is what `sendPrompt` waits for before the prompt is released.
+    this.trackTurnStart(thread.id, turnId, started)
     return pending
+  }
+
+  /** Remember the baseline work of the open turn. The wait is bounded: a hook that never settles is not treated as ready. */
+  private trackTurnStart(threadId: string, turnId: string, work: void | Promise<void>): void {
+    if (!work || this.turnIds.get(threadId) !== turnId) return
+    const bounded = Promise.race([
+      work.then(
+        () => undefined,
+        () => undefined,
+      ),
+      new Promise<undefined>((resolve) => {
+        setTimeout(() => resolve(undefined), TURN_START_WAIT_MS).unref()
+      }),
+    ])
+    this.turnStarts.set(threadId, bounded)
+  }
+
+  private async awaitTurnStart(threadId: string): Promise<void> {
+    const started = this.turnStarts.get(threadId)
+    if (!started) return
+    await started
+    if (this.turnStarts.get(threadId) === started) this.turnStarts.delete(threadId)
   }
 
   private async discardGitTurn(threadId: string): Promise<void> {
     const pending = this.gitTurns.get(threadId)
     this.gitTurns.delete(threadId)
+    const turnId = this.turnIds.get(threadId)
+    this.turnIds.delete(threadId)
+    this.turnStarts.delete(threadId)
+    this.abortRequested.delete(threadId)
     const capture = await pending
     await capture?.discard().catch(() => undefined)
+    if (turnId) this.listeners.onTurnAbandoned?.({ threadId, turnId })
   }
 
-  private finishGitTurn(thread: ThreadEntry): void {
+  /** Why the open turn ended. Only a clean engine end without error or stop request counts as success. */
+  private turnOutcome(thread: ThreadEntry, event: Record<string, unknown> | undefined): { outcome: TurnOutcome; reason: string | null } {
+    const stopRequested = this.abortRequested.delete(thread.id)
+    if (this.terminating.has(thread.id)) return { outcome: 'aborted', reason: '已停止任务进程' }
+    if (!event || event.type === 'runtime_exit') {
+      const reason = typeof event?.reason === 'string' && event.reason ? String(event.reason) : '引擎进程在回合结束前退出'
+      return { outcome: 'disconnected', reason }
+    }
+    const ended = agentEndOutcome(event)
+    if (ended) return ended
+    if (stopRequested) return { outcome: 'aborted', reason: null }
+    return { outcome: 'success', reason: null }
+  }
+
+  private finishGitTurn(thread: ThreadEntry, event?: Record<string, unknown>): void {
     const pending = this.gitTurns.get(thread.id)
     if (!pending) return
     this.gitTurns.delete(thread.id)
+    this.turnStarts.delete(thread.id)
     const endedAt = Date.now()
+    const turnId = this.turnIds.get(thread.id) ?? randomUUID()
+    this.turnIds.delete(thread.id)
+    const { outcome, reason } = this.turnOutcome(thread, event)
     const finish: Promise<void> = pending.then(async (capture) => {
       const result = await capture?.finish()
-      if (!result?.changes.files || !this.store.snapshot().threads.some((entry) => entry.id === thread.id)) return
+      const hadChanges = Boolean(result?.changes.files)
+      const record: TurnOutcomeRecord = { turnId, outcome, endedAt, reason }
+      const stored = this.store.snapshot().threads.find((entry) => entry.id === thread.id)
+      // The outcome is persisted and pushed by the main process; the UI never derives it from history.
+      if (stored && (stored.lastTurnOutcome?.endedAt ?? 0) <= endedAt) {
+        this.emitStatus(thread.id, stored.status, { lastTurnOutcome: record })
+      }
+      // Not awaited: the turn summary below must not wait for the automatic verification to finish.
+      void Promise.resolve(this.listeners.onTurnFinished?.({ thread, turnId, hadChanges, outcome, reason })).catch(() => undefined)
+      if (!result || !hadChanges || !this.store.snapshot().threads.some((entry) => entry.id === thread.id)) return
       const id = `changes-${randomUUID()}`
       if (result.diff) {
         this.turnDiffs.set(id, { threadId: thread.id, diff: result.diff })
         if (this.turnDiffs.size > 24) this.turnDiffs.delete(this.turnDiffs.keys().next().value!)
       }
-      const event = { type: 'git_turn_summary', id, endedAt, ...result.changes }
+      const event = { type: 'git_turn_summary', id, turnId, endedAt, ...result.changes }
       this.updateTimeline(thread.id, event)
       this.listeners.onThreadEvent({ threadId: thread.id, harness: thread.harness, event })
     }).catch(() => undefined).finally(() => { this.finalizingTurns.delete(finish) })
     this.finalizingTurns.add(finish)
   }
 
-  async sendPrompt(input: SendPromptInput): Promise<void> {
+  /** The optimistic user item carries the id the renderer chose for this request (`usr-<sendId>`), so the
+   *  page's item and the cached timeline item are the same item and the receipt names the turn. */
+  async sendPrompt(input: SendPromptInput): Promise<SendReceipt> {
+    const sendId = typeof input.sendId === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(input.sendId) ? input.sendId : null
     const thread = this.getThreadOrThrow(input.threadId)
     const rawImages = (input.images ?? []).filter((img) => Boolean(img.data && img.mimeType))
     const message = input.message.trim() || (rawImages.length > 0 ? '请查看附带的图片' : '')
     if (!message && rawImages.length === 0) throw new Error('消息不能为空')
-    this.lastPrompts.set(thread.id, message)
+    if (this.terminating.has(thread.id)) throw new Error('正在停止这个会话，请稍后再试')
+    this.lastPrompts.set(thread.id, { message, images: rawImages })
 
     const wireImages =
       rawImages.length > 0
@@ -179,16 +282,20 @@ export class RuntimeManager {
         message,
         ...(wireImages ? { images: wireImages } : {}),
       })
-      return
+      return { sendId, turnId: this.turnIds.get(thread.id) ?? null }
     }
+
+    // Captured before the optimistic title change so a prompt that never leaves the app can put it back.
+    let titleBefore: { title: string; updatedAt: number } | null = null
 
     // Append optimistic user message & update title on first message
     const timeline = this.getTimeline(thread.id)
     const isFirst = timeline.length === 0
+    const optimisticId = sendId ? `usr-${sendId}` : `usr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
     this.timelines.set(thread.id, [
       ...timeline,
       {
-        id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        id: optimisticId,
         role: 'user',
         text: message,
         images: rawImages.length > 0 ? rawImages : undefined,
@@ -197,6 +304,8 @@ export class RuntimeManager {
     ])
     if (isFirst) {
       const firstLine = message.split(/\r?\n/)[0].slice(0, 48)
+      const threadBefore = this.store.snapshot().threads.find((item) => item.id === thread.id)
+      titleBefore = threadBefore ? { title: threadBefore.title, updatedAt: threadBefore.updatedAt } : null
       this.store.mutate((draft) => {
         const target = draft.threads.find((t) => t.id === thread.id)
         if (target && (target.title === '新对话' || !target.title)) {
@@ -207,10 +316,55 @@ export class RuntimeManager {
       })
     }
 
-    const runtime = await this.ensureRuntime(thread)
+    // Until the prompt has actually left for the engine, a failure takes the optimistic item back out
+    // and rejects. The renderer then keeps the text as a held snapshot instead of clearing the draft
+    // over a message that never went out.
+    const notDelivered = async (reason: string): Promise<never> => {
+      this.timelines.set(thread.id, this.getTimeline(thread.id).filter((item) => item.id !== optimisticId))
+      // A title derived from a message that never went out is taken back.
+      if (titleBefore) {
+        const current = this.store.snapshot().threads.find((item) => item.id === thread.id)
+        if (current && current.updatedAt >= titleBefore.updatedAt && current.title !== titleBefore.title) {
+          const restored = titleBefore.title
+          this.store.mutate((draft) => {
+            const target = draft.threads.find((t) => t.id === thread.id)
+            if (!target) return
+            target.title = restored
+            target.updatedAt = titleBefore.updatedAt
+            this.listeners.onThreadStatus({ threadId: thread.id, status: target.status, title: restored })
+          })
+        }
+      }
+      throw new Error(reason)
+    }
+    const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+    let runtime: Awaited<ReturnType<RuntimeManager['ensureRuntime']>>
+    try {
+      runtime = await this.ensureRuntime(thread)
+    } catch (error) {
+      return notDelivered(`引擎没有启动，这条消息没有发出：${reasonOf(error)}`)
+    }
+    if (!runtime.alive || this.terminating.has(thread.id)) return notDelivered('任务已停止，消息没有发出')
     const baseline = this.beginGitTurn(thread)
-    await baseline
-    if (baseline && this.gitTurns.get(thread.id) !== baseline) return
+    try {
+      await baseline
+    } catch (error) {
+      if (baseline && this.gitTurns.get(thread.id) === baseline) await this.discardGitTurn(thread.id)
+      return notDelivered(`回合基线没有准备好，这条消息没有发出：${reasonOf(error)}`)
+    }
+    if (!runtime.alive || this.terminating.has(thread.id)) return notDelivered('任务已停止，消息没有发出')
+    if (baseline && this.gitTurns.get(thread.id) !== baseline) return notDelivered('这次发送已被后来的操作取代，这条消息没有发出')
+    // The baseline (git capture and turn checkpoint) is complete before the prompt leaves the app.
+    try {
+      await this.awaitTurnStart(thread.id)
+    } catch (error) {
+      if (baseline && this.gitTurns.get(thread.id) === baseline) await this.discardGitTurn(thread.id)
+      return notDelivered(`回合没有开始，这条消息没有发出：${reasonOf(error)}`)
+    }
+    if (!runtime.alive || this.terminating.has(thread.id)) return notDelivered('任务已停止，消息没有发出')
+    if (baseline && this.gitTurns.get(thread.id) !== baseline) return notDelivered('这次发送已被后来的操作取代，这条消息没有发出')
+    const turnId = this.turnIds.get(thread.id)
+    if (turnId) this.listeners.onTurnPromptReleased?.({ thread, turnId, at: Date.now() })
     try {
       await runtime.sendCommand({
         type: 'prompt',
@@ -219,13 +373,30 @@ export class RuntimeManager {
       })
     } catch (error) {
       if (this.gitTurns.get(thread.id) === baseline) await this.discardGitTurn(thread.id)
-      throw error
+      return notDelivered(`这条消息没有送到引擎：${reasonOf(error)}`)
+    }
+    return { sendId, turnId: turnId ?? null }
+  }
+
+  async terminateTask(threadId: string): Promise<void> {
+    const pending = this.terminating.get(threadId)
+    if (pending) return pending
+    const runtime = this.runtimes.get(threadId)
+    if (!runtime?.alive) return
+    const stop = Promise.resolve().then(() => runtime.terminateTask())
+    this.terminating.set(threadId, stop)
+    try {
+      await stop
+    } finally {
+      this.terminating.delete(threadId)
     }
   }
 
   async abort(threadId: string): Promise<void> {
     const runtime = this.runtimes.get(threadId)
     if (!runtime?.alive) return
+    // Only a stop of an open turn counts as "aborted"; a stop with nothing running changes no outcome.
+    if (this.gitTurns.has(threadId)) this.abortRequested.add(threadId)
     await runtime.sendCommand({ type: 'abort' }, 10_000)
   }
 
@@ -249,7 +420,16 @@ export class RuntimeManager {
     if (!lastPrompt) {
       throw new Error('当前会话没有可重试的上一条指令')
     }
-    await this.sendPrompt({ threadId, message: lastPrompt })
+    if (this.retries.has(threadId) || this.runtimes.get(threadId)?.streaming) throw new Error('会话仍在运行，未重复发送')
+    this.retries.add(threadId)
+    try {
+      const snapshot = this.lastPrompts.get(threadId)
+      const previous = this.getTimeline(threadId).slice().reverse().find((item) => item.role === 'user')
+      const images = snapshot ? snapshot.images : previous?.role === 'user' && previous.text === lastPrompt ? previous.images : undefined
+      await this.sendPrompt({ threadId, message: lastPrompt, images })
+    } finally {
+      this.retries.delete(threadId)
+    }
   }
 
   async setModel(threadId: string, provider: string, modelId: string): Promise<void> {
@@ -299,7 +479,41 @@ export class RuntimeManager {
     const runtime = this.runtimes.get(threadId)
     if (!runtime?.alive) throw new Error('Agent 进程未运行')
     await runtime.respondExtensionUi(response)
+    this.forgetPendingUi(threadId, response.id)
     this.emitStatus(threadId, runtime.streaming ? 'streaming' : 'idle')
+  }
+
+  /** Requests of a thread that wait for the user; the main process is the source of this count. */
+  private readonly pendingUi = new Map<string, Set<string>>()
+
+  private notePendingUi(threadId: string, requestId: string): void {
+    const set = this.pendingUi.get(threadId) ?? new Set<string>()
+    set.add(requestId)
+    this.pendingUi.set(threadId, set)
+  }
+
+  private forgetPendingUi(threadId: string, requestId: string): void {
+    const set = this.pendingUi.get(threadId)
+    if (!set) return
+    set.delete(requestId)
+    if (set.size === 0) this.pendingUi.delete(threadId)
+  }
+
+  pendingUiIds(threadId: string): string[] {
+    return [...(this.pendingUi.get(threadId) ?? [])]
+  }
+
+  /** Live state of a thread as the main process knows it; null when the thread does not exist. */
+  threadActivity(threadId: string): { status: ThreadEntry['status']; pendingCount: number; lastTurnOutcome: TurnOutcomeRecord | null; disconnectReason: string | null; prompt: string | null } | null {
+    const thread = this.store.snapshot().threads.find((t) => t.id === threadId)
+    if (!thread) return null
+    return {
+      status: thread.status,
+      pendingCount: this.pendingUiIds(threadId).length,
+      lastTurnOutcome: thread.lastTurnOutcome ?? null,
+      disconnectReason: thread.lastDisconnect?.reason ?? null,
+      prompt: this.getLastUserPrompt(threadId),
+    }
   }
 
   async getSlashCommands(threadId: string): Promise<SlashCommandDescriptor[]> {
@@ -868,12 +1082,14 @@ export class RuntimeManager {
     const harness = thread?.harness ?? 'pi'
 
     const forwardToUser = (enriched: ExtensionUiRequest) => {
+      this.notePendingUi(threadId, enriched.id)
       this.emitStatus(threadId, 'waiting_ui')
       this.listeners.onExtensionUiRequest(enriched)
     }
 
     if (req.dismissed) {
       // Engine withdrew the request: just tell the renderer to drop it.
+      this.forgetPendingUi(threadId, req.id)
       this.listeners.onExtensionUiRequest(req)
       return
     }
@@ -964,12 +1180,27 @@ export class RuntimeManager {
     this.store.mutate((draft) => {
       const t = draft.threads.find((item) => item.id === threadId)
       if (t) {
+        const running = ['starting', 'streaming', 'compacting', 'waiting_ui'].includes(status)
+        const taskStartedAt = running ? t.taskStartedAt ?? updatedAt : null
+        if (t.taskStartedAt !== taskStartedAt) {
+          t.taskStartedAt = taskStartedAt
+          extra.taskStartedAt = taskStartedAt
+        }
         t.status = status
         if (extra.sessionPath !== undefined) t.sessionPath = extra.sessionPath
         if (extra.lastError !== undefined) t.lastError = extra.lastError
         if (extra.modelProvider !== undefined) t.modelProvider = extra.modelProvider
         if (extra.modelId !== undefined) t.modelId = extra.modelId
         if (extra.thinkingLevel !== undefined) t.thinkingLevel = extra.thinkingLevel
+        if (extra.lastTurnOutcome !== undefined) {
+          t.lastTurnOutcome = extra.lastTurnOutcome
+          t.lastTurnEndedAt = extra.lastTurnOutcome?.endedAt ?? t.lastTurnEndedAt
+        }
+        if (extra.disconnectInfo !== undefined) {
+          t.lastDisconnect = extra.disconnectInfo
+            ? { reason: extra.disconnectInfo.reason, at: extra.disconnectInfo.disconnectedAt, wasStreaming: extra.disconnectInfo.wasStreaming }
+            : null
+        }
         t.updatedAt = updatedAt
       }
     })
@@ -1046,7 +1277,7 @@ export class RuntimeManager {
           this.listeners.onThreadEvent({ threadId: thread.id, harness: thread.harness, event })
           if (event.type === 'agent_start') this.beginGitTurn(thread)
           if (event.type === 'agent_end' || event.type === 'agent_settled' || event.type === 'runtime_exit') {
-            this.finishGitTurn(thread)
+            this.finishGitTurn(thread, event)
           }
         },
         onStateChange: (patch) => {
@@ -1074,6 +1305,13 @@ export class RuntimeManager {
           this.handleExtensionUiRequest(thread.id, runtime, req)
         },
         onExit: (info) => {
+          if (this.runtimes.has(thread.id) && this.runtimes.get(thread.id) !== runtime) return
+          for (const id of this.pendingUiIds(thread.id)) {
+            this.listeners.onExtensionUiRequest({ threadId: thread.id, id, method: 'confirm', title: '进程已退出', dismissed: true })
+          }
+          this.pendingUi.delete(thread.id)
+          // Safety net for a runtime that dies before its exit event could be delivered.
+          this.finishGitTurn(thread, { type: 'runtime_exit', reason: info.reason })
           if (this.runtimes.get(thread.id) === runtime) {
             this.runtimes.delete(thread.id)
           }
@@ -1134,9 +1372,11 @@ export class RuntimeManager {
     this.runtimes.set(thread.id, runtime)
     try {
       await runtime.handshake()
+      if (this.terminating.has(thread.id) || !runtime.alive) throw new Error('引擎已停止')
       this.emitStatus(thread.id, 'idle', { lastError: null, disconnectInfo: null })
       return runtime
     } catch (err) {
+      if (this.terminating.has(thread.id) || this.runtimes.get(thread.id) !== runtime) throw err
       await runtime.stop().catch(() => undefined)
       this.runtimes.delete(thread.id)
       const msg = err instanceof Error ? err.message : String(err)
